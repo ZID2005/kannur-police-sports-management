@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -11,13 +12,31 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import {
   ApiError,
   authApi,
+  subscribeUnauthorizedSession,
+  type ApiMembershipRenewalSummary,
+  type ApiPendingIdCardSave,
   type AuthUser,
   type BackendUserRole,
   type MemberOnboardingFields,
 } from '@/api/client';
+import { clearIdCardCache } from '@/utils/idCardCache';
+import { useLanguage } from '@/context/LanguageContext';
+import { PageLoader } from '@/components/ui/PageLoader';
+
+const AUTH_SYNC_STORAGE_KEY = 'kcp_auth_session_sync';
+
+function broadcastAuthSessionChange(): void {
+  try {
+    window.localStorage.setItem(AUTH_SYNC_STORAGE_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage unavailability (e.g., strict private browsing quotas)
+  }
+}
 
 export interface LoginPayload {
-  username: string;
+  identifier?: string;
+  username?: string;
+  email?: string;
   password: string;
 }
 
@@ -27,21 +46,35 @@ export interface RegisterPayload {
   full_name: string;
   email?: string | null;
   role?: 'PUBLIC' | 'GOVT_PERSONNEL';
+  penNumber?: string | null;
+  govtDepartment?: string | null;
 }
 
 export type UpdateProfilePayload = {
   full_name?: string;
   email?: string | null;
+  photo_data_url?: string | null;
 } & MemberOnboardingFields;
+
+export interface ChangePasswordPayload {
+  current_password: string;
+  new_password: string;
+}
 
 interface AuthContextValue {
   user: AuthUser | null;
+  membershipSummary: ApiMembershipRenewalSummary | null;
+  pendingIdCardSave: ApiPendingIdCardSave | null;
   loading: boolean;
+  sessionExpiredMessage: string | null;
+  clearSessionExpiredMessage: () => void;
+  setPendingIdCardSaveState: (next: ApiPendingIdCardSave | null) => void;
   login: (payload: LoginPayload) => Promise<AuthUser>;
   register: (payload: RegisterPayload) => Promise<AuthUser>;
   updateProfile: (payload: UpdateProfilePayload) => Promise<AuthUser>;
+  changePassword: (payload: ChangePasswordPayload) => Promise<AuthUser>;
   logout: () => Promise<void>;
-  refreshUser: () => Promise<AuthUser | null>;
+  refreshUser: (options?: { markExpiredIfSignedOut?: boolean }) => Promise<AuthUser | null>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -59,31 +92,97 @@ export function getRoleRedirectPath(role: BackendUserRole): string {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [membershipSummary, setMembershipSummary] =
+    useState<ApiMembershipRenewalSummary | null>(null);
+  const [pendingIdCardSave, setPendingIdCardSave] = useState<ApiPendingIdCardSave | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
+  const userRef = useRef<AuthUser | null>(null);
 
-  const refreshUser = useCallback(async (): Promise<AuthUser | null> => {
-    try {
-      const data = await authApi.me();
-      setUser(data.user);
-      return data.user;
-    } catch (error) {
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-        setUser(null);
+  const applyMeSnapshot = useCallback(
+    (data: {
+      user: AuthUser;
+      photo_data_url?: string | null;
+      membership_summary?: ApiMembershipRenewalSummary | null;
+      pending_id_card_save?: ApiPendingIdCardSave | null;
+    }): AuthUser => {
+      const mergedUser: AuthUser = {
+        ...data.user,
+        photo_data_url:
+          data.photo_data_url !== undefined
+            ? data.photo_data_url
+            : data.user.photo_data_url !== undefined
+              ? data.user.photo_data_url
+              : null,
+      };
+      if (userRef.current && userRef.current.id !== mergedUser.id) {
+        clearIdCardCache();
+      }
+      userRef.current = mergedUser;
+      setUser(mergedUser);
+      setMembershipSummary(data.membership_summary ?? null);
+      setPendingIdCardSave(data.pending_id_card_save ?? null);
+      return mergedUser;
+    },
+    []
+  );
+
+  const clearSessionState = useCallback(() => {
+    clearIdCardCache();
+    userRef.current = null;
+    setUser(null);
+    setMembershipSummary(null);
+    setPendingIdCardSave(null);
+  }, []);
+
+  const clearSessionExpiredMessage = useCallback(() => {
+    setSessionExpiredMessage(null);
+  }, []);
+
+  const setPendingIdCardSaveState = useCallback((next: ApiPendingIdCardSave | null) => {
+    setPendingIdCardSave(next);
+  }, []);
+
+  const refreshUser = useCallback(
+    async (options?: { markExpiredIfSignedOut?: boolean }): Promise<AuthUser | null> => {
+      const hadActiveUser = userRef.current !== null;
+      try {
+        const data = await authApi.me();
+        const merged = applyMeSnapshot(data);
+        setSessionExpiredMessage(null);
+        return merged;
+      } catch (error) {
+        clearSessionState();
+        if (
+          options?.markExpiredIfSignedOut &&
+          hadActiveUser &&
+          error instanceof ApiError &&
+          error.status === 401
+        ) {
+          setSessionExpiredMessage(
+            error.errorCode === 'SESSION_REVOKED'
+              ? 'Your previous session was revoked or signed out. Please sign in again to continue.'
+              : 'Your session expired or was signed out in another tab. Please sign in again to continue.'
+          );
+        }
         return null;
       }
-      setUser(null);
-      return null;
-    }
-  }, []);
+    },
+    [applyMeSnapshot, clearSessionState]
+  );
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         const data = await authApi.me();
-        if (active) setUser(data.user);
+        if (active) {
+          applyMeSnapshot(data);
+        }
       } catch {
-        if (active) setUser(null);
+        if (active) {
+          clearSessionState();
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -92,45 +191,184 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyMeSnapshot, clearSessionState]);
+
+  // Automatically clear stale UI state and prompt clean re-login if any authenticated API call returns 401
+  useEffect(() => {
+    return subscribeUnauthorizedSession((error) => {
+      if (userRef.current !== null) {
+        clearSessionState();
+        setSessionExpiredMessage(
+          error.errorCode === 'SESSION_REVOKED'
+            ? 'Your session was revoked or replaced by another sign-in. Please sign in again.'
+            : 'Authentication required — your session expired or was signed out. Please sign in again.'
+        );
+      }
+    });
+  }, [clearSessionState]);
+
+  // Keep open tabs synchronized when switching accounts (e.g. member logout -> admin login) or returning focus
+  useEffect(() => {
+    let lastCheckMs = 0;
+
+    const revalidateLiveCookie = () => {
+      if (!userRef.current) return;
+      const now = Date.now();
+      if (now - lastCheckMs < 1500) return;
+      lastCheckMs = now;
+      void refreshUser({ markExpiredIfSignedOut: true });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        revalidateLiveCookie();
+      }
+    };
+
+    const handleStorageSync = (event: StorageEvent) => {
+      if (event.key === AUTH_SYNC_STORAGE_KEY) {
+        void refreshUser({ markExpiredIfSignedOut: true });
+      }
+    };
+
+    window.addEventListener('focus', revalidateLiveCookie);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorageSync);
+
+    return () => {
+      window.removeEventListener('focus', revalidateLiveCookie);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorageSync);
+    };
+  }, [refreshUser]);
 
   const login = useCallback(async (payload: LoginPayload): Promise<AuthUser> => {
     const data = await authApi.login(payload);
-    setUser(data.user);
-    return data.user;
-  }, []);
+    // Validate the live HttpOnly kcp_session cookie via GET /api/auth/me before entering protected screens
+    try {
+      const liveSession = await authApi.me();
+      const merged = applyMeSnapshot(liveSession);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return merged;
+    } catch (verifyError) {
+      if (verifyError instanceof ApiError && verifyError.status === 401) {
+        clearSessionState();
+        throw new ApiError(
+          'Sign-in succeeded, but your browser did not retain the session cookie. Please ensure cookies are enabled for this address and try again.',
+          401,
+          'SESSION_COOKIE_NOT_PERSISTED'
+        );
+      }
+      userRef.current = data.user;
+      setUser(data.user);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return data.user;
+    }
+  }, [applyMeSnapshot, clearSessionState]);
 
   const register = useCallback(async (payload: RegisterPayload): Promise<AuthUser> => {
     const data = await authApi.register(payload);
-    setUser(data.user);
-    return data.user;
-  }, []);
+    try {
+      const liveSession = await authApi.me();
+      const merged = applyMeSnapshot(liveSession);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return merged;
+    } catch {
+      userRef.current = data.user;
+      setUser(data.user);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return data.user;
+    }
+  }, [applyMeSnapshot]);
 
   const updateProfile = useCallback(async (payload: UpdateProfilePayload): Promise<AuthUser> => {
     const data = await authApi.updateProfile(payload);
-    setUser(data.user);
-    return data.user;
+    const mergedUser: AuthUser = {
+      ...data.user,
+      photo_data_url:
+        data.photo_data_url !== undefined
+          ? data.photo_data_url
+          : data.user.photo_data_url !== undefined
+            ? data.user.photo_data_url
+            : userRef.current?.photo_data_url ?? null,
+    };
+    userRef.current = mergedUser;
+    setUser(mergedUser);
+    return mergedUser;
   }, []);
 
+  const changePassword = useCallback(async (payload: ChangePasswordPayload): Promise<AuthUser> => {
+    const data = await authApi.changePassword(payload);
+    // Verify the freshly issued HttpOnly kcp_session cookie via GET /api/auth/me (matching login())
+    try {
+      const liveSession = await authApi.me();
+      const merged = applyMeSnapshot(liveSession);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return merged;
+    } catch (verifyError) {
+      if (verifyError instanceof ApiError && verifyError.status === 401) {
+        clearSessionState();
+        throw new ApiError(
+          'Your password was updated, but your browser did not retain the refreshed session cookie. Please sign in with your new password.',
+          401,
+          'SESSION_COOKIE_NOT_PERSISTED'
+        );
+      }
+      userRef.current = data.user;
+      setUser(data.user);
+      setSessionExpiredMessage(null);
+      broadcastAuthSessionChange();
+      return data.user;
+    }
+  }, [applyMeSnapshot, clearSessionState]);
+
   const logout = useCallback(async (): Promise<void> => {
+    clearSessionState();
+    setSessionExpiredMessage(null);
     try {
       await authApi.logout();
     } finally {
-      setUser(null);
+      clearSessionState();
+      broadcastAuthSessionChange();
     }
-  }, []);
+  }, [clearSessionState]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
+      membershipSummary,
+      pendingIdCardSave,
       loading,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
+      setPendingIdCardSaveState,
       login,
       register,
       updateProfile,
+      changePassword,
       logout,
       refreshUser,
     }),
-    [user, loading, login, register, updateProfile, logout, refreshUser]
+    [
+      user,
+      membershipSummary,
+      pendingIdCardSave,
+      loading,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
+      setPendingIdCardSaveState,
+      login,
+      register,
+      updateProfile,
+      changePassword,
+      logout,
+      refreshUser,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -150,24 +388,31 @@ interface ProtectedRouteProps {
 }
 
 export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionExpiredMessage } = useAuth();
+  const { t } = useLanguage();
   const location = useLocation();
 
   if (loading) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-[#F4F7FB] px-4">
-        <div className="rounded-3xl bg-white/80 backdrop-blur-2xl px-8 py-6 shadow-[0_20px_48px_rgba(0,83,205,0.08)] flex items-center gap-3 text-[#111418]">
-          <span className="w-3 h-3 rounded-full bg-[#1F6FFF] animate-pulse" />
-          <span className="text-[15px] font-medium">
-            Verifying Kannur City Police session...
-          </span>
-        </div>
-      </div>
+      <PageLoader
+        fullScreen
+        kind="think"
+        caption={t('Verifying Kannur City Police session...')}
+      />
     );
   }
 
   if (!user) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return (
+      <Navigate
+        to="/login"
+        state={{
+          from: `${location.pathname}${location.search}`,
+          sessionExpiredMessage: sessionExpiredMessage ?? undefined,
+        }}
+        replace
+      />
+    );
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {

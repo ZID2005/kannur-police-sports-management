@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import {
   BookingType,
   CourtPartition,
@@ -12,20 +11,40 @@ import {
   UserRole,
 } from '@prisma/client';
 import { prisma } from '../../config/database';
+import { isBookingRefundsEnabled } from '../../config/env';
+import { getPaymentProviderConfig } from '../../services/payments';
 import { AuthenticatedUser } from '../../types/express';
 import { AppError } from '../../utils/AppError';
 import { recordAuditLog } from '../../utils/auditLogger';
+import { generateUnifiedGstReceiptId } from '../../utils/sequenceIds';
 import {
+  buildPricingBreakdown,
+  computeGstAmounts,
+  computeSlotWindowBookingPricing,
+  extractFacilityBaseTariffRates,
+  extractSavedGstMode,
+  extractSavedPricingSnapshot,
+  normalizeGstMode,
+  round2,
+  toPersistedPricingSnapshot,
+  type GstModeValue,
+} from '../../utils/pricingSnapshot';
+import {
+  endTimeToMinutes,
   formatDateOnly,
   formatDateToTime,
+  formatEndDateToTime,
+  getTodayIstDateStr,
   parseDateOnly,
   timeToMinutes,
 } from '../../utils/time';
 import {
-  AdminPaymentFilterQuery,
   OfficeReceiptInput,
   SettlePaymentInput,
 } from './payments.schema';
+import { sanitizePaymentForApi } from './paymentQuote';
+import { normalizePaymentRefundStatus, RazorpayService } from './razorpay.service';
+import { releaseExpiredBookingHolds } from '../bookings/bookingHolds';
 
 type DbTxClient = Pick<
   typeof prisma,
@@ -33,35 +52,26 @@ type DbTxClient = Pick<
 >;
 
 /**
- * Generates a unique receipt number in the format `RCP-KCP-2026-XXXX`.
+ * Generates the next consecutive GST-compliant receipt ID (`KCP-<FY>-000001+`, <= 16 chars).
  */
 async function generateUniqueReceiptNo(tx: DbTxClient): Promise<string> {
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const randomSuffix = crypto.randomInt(1000, 10000).toString();
-    const candidate = `RCP-KCP-2026-${randomSuffix}`;
-    const existing = await tx.payment.findUnique({
-      where: { receipt_no: candidate },
-      select: { id: true },
-    });
-    if (!existing) {
-      return candidate;
-    }
-  }
-  const fallbackHex = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `RCP-KCP-2026-${fallbackHex}`;
+  return generateUnifiedGstReceiptId(tx);
 }
 
 /**
- * Computes and validates `base_amount`, `gst_amount` (18% GST), and `total_amount`
- * (`total_amount = base_amount + gst_amount`).
+ * Computes and validates `base_amount` (taxable subtotal), `gst_amount`, `security_deposit` (never taxed),
+ * and `total_amount` (`total_amount = base_amount + gst_amount + security_deposit`) for both EXCLUSIVE and INCLUSIVE GST modes.
  */
 function verifyAndResolveAmounts(
   expectedBase: number,
   expectedGst: number,
   expectedTotal: number,
   input: { base_amount?: number; gst_amount?: number; total_amount?: number },
-  gstPercent = 18
+  gstPercent = 18,
+  gstMode: GstModeValue = 'EXCLUSIVE',
+  expectedSecurityDeposit = 0
 ) {
+  const securityDeposit = round2(Math.max(0, expectedSecurityDeposit));
   const resolvedBase =
     input.base_amount !== undefined
       ? Math.round(input.base_amount * 100) / 100
@@ -75,18 +85,34 @@ function verifyAndResolveAmounts(
       ? Math.round(input.total_amount * 100) / 100
       : expectedTotal;
 
-  const computedGst = Math.round(resolvedBase * (gstPercent / 100) * 100) / 100;
-  const computedTotalSum = Math.round((resolvedBase + resolvedGst) * 100) / 100;
+  const computedTotalSum = Math.round((resolvedBase + resolvedGst + securityDeposit) * 100) / 100;
 
-  if (
-    Math.abs(resolvedGst - computedGst) > 0.01 ||
-    Math.abs(resolvedTotal - computedTotalSum) > 0.01
-  ) {
-    throw new AppError(
-      `Invalid GST or total calculation: ${gstPercent}% GST on base_amount (${resolvedBase.toFixed(2)}) must equal ${computedGst.toFixed(2)}, and total_amount must equal base_amount + gst_amount (${computedTotalSum.toFixed(2)}).`,
-      400,
-      'INVALID_GST_CALCULATION'
-    );
+  if (gstMode === 'INCLUSIVE') {
+    const rentInclGst = round2(Math.max(0, resolvedTotal - securityDeposit));
+    const recomputed = computeGstAmounts(rentInclGst, gstPercent, 'INCLUSIVE');
+    if (
+      Math.abs(resolvedBase - recomputed.taxableSubtotal) > 0.01 ||
+      Math.abs(resolvedGst - recomputed.gstAmount) > 0.01 ||
+      Math.abs(resolvedTotal - computedTotalSum) > 0.01
+    ) {
+      throw new AppError(
+        `Invalid inclusive GST calculation: total_amount (${resolvedTotal.toFixed(2)}) with ${gstPercent}% inclusive GST must split into taxable base_amount=${recomputed.taxableSubtotal.toFixed(2)} and gst_amount=${recomputed.gstAmount.toFixed(2)}${securityDeposit > 0 ? ` + security_deposit=${securityDeposit.toFixed(2)}` : ''}.`,
+        400,
+        'INVALID_GST_CALCULATION'
+      );
+    }
+  } else {
+    const computedGst = Math.round(resolvedBase * (gstPercent / 100) * 100) / 100;
+    if (
+      Math.abs(resolvedGst - computedGst) > 0.01 ||
+      Math.abs(resolvedTotal - computedTotalSum) > 0.01
+    ) {
+      throw new AppError(
+        `Invalid GST or total calculation: ${gstPercent}% GST on base_amount (${resolvedBase.toFixed(2)}) must equal ${computedGst.toFixed(2)}, and total_amount must equal base_amount + gst_amount${securityDeposit > 0 ? ' + security_deposit' : ''} (${computedTotalSum.toFixed(2)}).`,
+        400,
+        'INVALID_GST_CALCULATION'
+      );
+    }
   }
 
   if (
@@ -217,91 +243,178 @@ async function executeSettlementTransaction(
         ? UserCategory.GOVT_PERSONNEL
         : UserCategory.PUBLIC;
 
-    const [tariff, publicTariff] = await Promise.all([
-      tx.tariff.findUnique({
-        where: {
-          uq_tariff_facility_category_type: {
-            facility_id: membership.facility_id,
-            user_category: userCategory,
-            booking_type: BookingType.MONTHLY_PASS,
-          },
-        },
-      }),
-      userCategory === UserCategory.GOVT_PERSONNEL
-        ? tx.tariff.findUnique({
-            where: {
-              uq_tariff_facility_category_type: {
-                facility_id: membership.facility_id,
-                user_category: UserCategory.PUBLIC,
-                booking_type: BookingType.MONTHLY_PASS,
-              },
+    const isPoliceWaiver = Boolean((membership as any).is_police_waiver);
+    const [sixMonthTariff, sixMonthPublicTariff, monthlyTariff, monthlyPublicTariff] =
+      await Promise.all([
+        membership.duration_months === 6
+          ? tx.tariff
+              .findUnique({
+                where: {
+                  uq_tariff_facility_category_type: {
+                    facility_id: membership.facility_id,
+                    user_category: userCategory,
+                    booking_type: 'SIX_MONTH_PASS' as BookingType,
+                  },
+                },
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+        membership.duration_months === 6
+          ? tx.tariff
+              .findUnique({
+                where: {
+                  uq_tariff_facility_category_type: {
+                    facility_id: membership.facility_id,
+                    user_category: UserCategory.PUBLIC,
+                    booking_type: 'SIX_MONTH_PASS' as BookingType,
+                  },
+                },
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+        tx.tariff.findUnique({
+          where: {
+            uq_tariff_facility_category_type: {
+              facility_id: membership.facility_id,
+              user_category: userCategory,
+              booking_type: BookingType.MONTHLY_PASS,
             },
-          })
-        : Promise.resolve(null),
-    ]);
+          },
+        }),
+        userCategory === UserCategory.GOVT_PERSONNEL
+          ? tx.tariff.findUnique({
+              where: {
+                uq_tariff_facility_category_type: {
+                  facility_id: membership.facility_id,
+                  user_category: UserCategory.PUBLIC,
+                  booking_type: BookingType.MONTHLY_PASS,
+                },
+              },
+            })
+          : Promise.resolve(null),
+      ]);
 
-    const monthlyBasePrice = Number(
-      tariff?.base_price ?? (userCategory === UserCategory.GOVT_PERSONNEL ? 250 : 500)
+    const useSixMonth = membership.duration_months === 6 && Boolean(sixMonthTariff);
+    const tariff = useSixMonth ? sixMonthTariff : monthlyTariff;
+    const publicTariff = useSixMonth ? (sixMonthPublicTariff ?? sixMonthTariff) : monthlyPublicTariff;
+
+    const rawPrice = Number(
+      tariff?.base_price !== undefined && tariff?.base_price !== null
+        ? tariff.base_price
+        : userCategory === UserCategory.GOVT_PERSONNEL
+          ? 250
+          : 500
     );
-    const gstPercent = Number(tariff?.gst_percent ?? 18);
-    const expectedBase = Math.round(monthlyBasePrice * membership.duration_months * 100) / 100;
-    const expectedGst = Math.round(expectedBase * (gstPercent / 100) * 100) / 100;
-    const expectedTotal = Math.round((expectedBase + expectedGst) * 100) / 100;
+    const gstPercent = Number(
+      tariff?.gst_percent !== undefined && tariff?.gst_percent !== null ? tariff.gst_percent : 18
+    );
+    const membershipGstMode = normalizeGstMode(
+      (membership.facility as any)?.gst_mode ?? (membership as any).gst_mode
+    );
+    const expectedNetFee = isPoliceWaiver
+      ? 0
+      : useSixMonth
+        ? round2(rawPrice)
+        : round2(rawPrice * membership.duration_months);
+    const {
+      taxableSubtotal: expectedBase,
+      gstAmount: expectedGst,
+      totalPaid: expectedTotal,
+    } = computeGstAmounts(expectedNetFee, gstPercent, membershipGstMode);
 
     const { baseAmount, gstAmount, totalAmount } = verifyAndResolveAmounts(
       expectedBase,
       expectedGst,
       expectedTotal,
       input,
-      gstPercent
+      gstPercent,
+      membershipGstMode
     );
 
-    const stdMonthlyPublic = Number(publicTariff?.base_price ?? 500);
-    const stdMembershipBase =
-      userCategory === UserCategory.GOVT_PERSONNEL &&
-      stdMonthlyPublic * membership.duration_months > baseAmount
-        ? Math.round(stdMonthlyPublic * membership.duration_months * 100) / 100
-        : baseAmount;
-    const membershipConcession = Math.max(
-      0,
-      Math.round((stdMembershipBase - baseAmount) * 100) / 100
+    const rawStdPublic =
+      publicTariff?.base_price !== undefined && publicTariff?.base_price !== null
+        ? Number(publicTariff.base_price)
+        : null;
+    const standardPublicBase =
+      rawStdPublic !== null
+        ? useSixMonth
+          ? round2(rawStdPublic)
+          : round2(rawStdPublic * membership.duration_months)
+        : null;
+    const membershipPricingBreakdown = isPoliceWaiver
+      ? {
+          base_fee: (standardPublicBase ?? round2(rawPrice)).toFixed(2),
+          concession_discount: (standardPublicBase ?? round2(rawPrice)).toFixed(2),
+          concession_percent: (standardPublicBase ?? rawPrice) > 0 ? 100 : 0,
+          taxable_subtotal: '0.00',
+          gst_rate: round2(gstPercent),
+          gst_amount: '0.00',
+          final_total_paid: '0.00',
+        }
+      : buildPricingBreakdown({
+          taxableSubtotal: baseAmount,
+          standardPublicBase,
+          gstRate: gstPercent,
+          gstMode: membershipGstMode,
+          gstAmount,
+          finalTotal: totalAmount,
+          userCategory,
+        });
+    const membershipSnapshotCols = toPersistedPricingSnapshot(
+      membershipPricingBreakdown,
+      membershipGstMode
     );
-    const membershipConcessionPct =
-      stdMembershipBase > 0 && membershipConcession > 0
-        ? Math.round((membershipConcession / stdMembershipBase) * 1000) / 10
-        : 0;
-    const membershipPricingBreakdown = {
-      base_fee: stdMembershipBase.toFixed(2),
-      concession_discount: membershipConcession.toFixed(2),
-      concession_percent: membershipConcessionPct,
-      taxable_subtotal: baseAmount.toFixed(2),
-      gst_rate: gstPercent,
-      gst_amount: gstAmount.toFixed(2),
-      final_total_paid: totalAmount.toFixed(2),
-    };
 
     const receiptNo = await generateUniqueReceiptNo(tx);
     const facilityCode = membership.facility?.code ?? FacilityCode.SYNTHETIC_TRACK;
 
-    const todayStr = formatDateOnly(new Date());
+    const todayStr = getTodayIstDateStr();
     const startDate = parseDateOnly(todayStr);
     const endDate = new Date(startDate);
     endDate.setUTCMonth(endDate.getUTCMonth() + membership.duration_months);
 
-    const createdPayment = await tx.payment.create({
-      data: {
-        receipt_no: receiptNo,
-        reference_type: PaymentReferenceType.MEMBERSHIP,
-        reference_id: membership.id,
-        user_id: membership.user_id,
-        payment_mode: paymentMode,
-        base_amount: baseAmount.toFixed(2),
-        gst_amount: gstAmount.toFixed(2),
-        total_amount: totalAmount.toFixed(2),
-        status: PaymentStatus.SETTLED,
-        recorded_by_officer_id: recordedByOfficerId,
-      },
-    });
+    const existingPendingMembershipPayment =
+      typeof (tx.payment as any).findFirst === 'function'
+        ? await (tx.payment as any).findFirst({
+            where: {
+              reference_type: PaymentReferenceType.MEMBERSHIP,
+              reference_id: membership.id,
+              status: {
+                in: [PaymentStatus.PENDING_RECONCILIATION, PaymentStatus.FAILED],
+              },
+            },
+            orderBy: { created_at: 'desc' },
+          })
+        : null;
+
+    const membershipPaymentPayload = {
+      receipt_no: receiptNo,
+      reference_type: PaymentReferenceType.MEMBERSHIP,
+      reference_id: membership.id,
+      user_id: membership.user_id,
+      payment_mode: paymentMode,
+      base_fee: membershipSnapshotCols.base_fee,
+      concession_discount: membershipSnapshotCols.concession_discount,
+      taxable_subtotal: membershipSnapshotCols.taxable_subtotal,
+      gst_rate: membershipSnapshotCols.gst_rate,
+      gst_mode: membershipSnapshotCols.gst_mode,
+      base_amount: baseAmount.toFixed(2),
+      gst_amount: gstAmount.toFixed(2),
+      total_amount: totalAmount.toFixed(2),
+      total_paid: membershipSnapshotCols.total_paid,
+      status: PaymentStatus.SETTLED,
+      recorded_by_officer_id: recordedByOfficerId,
+    };
+
+    const createdPayment =
+      existingPendingMembershipPayment && typeof (tx.payment as any).update === 'function'
+        ? await (tx.payment as any).update({
+            where: { id: existingPendingMembershipPayment.id },
+            data: membershipPaymentPayload,
+          })
+        : await tx.payment.create({
+            data: membershipPaymentPayload,
+          });
 
     const activatedMembership = await tx.membership.update({
       where: { id: membership.id },
@@ -309,6 +422,13 @@ async function executeSettlementTransaction(
         start_date: startDate,
         end_date: endDate,
         status: MembershipStatus.ACTIVE,
+        base_fee: membershipSnapshotCols.base_fee,
+        concession_discount: membershipSnapshotCols.concession_discount,
+        taxable_subtotal: membershipSnapshotCols.taxable_subtotal,
+        gst_rate: membershipSnapshotCols.gst_rate,
+        gst_mode: membershipSnapshotCols.gst_mode,
+        gst_amount: membershipSnapshotCols.gst_amount,
+        total_paid: membershipSnapshotCols.total_paid,
       },
       include: {
         facility: true,
@@ -323,10 +443,18 @@ async function executeSettlementTransaction(
       },
     });
 
+    const publicSafePayment = sanitizePaymentForApi(createdPayment, {
+      stripAdminFields: paymentMode !== PaymentMode.OFFICE_RECEIPT,
+    });
+
     return {
       payment: {
-        ...createdPayment,
+        ...publicSafePayment,
+        ...(paymentMode === PaymentMode.OFFICE_RECEIPT
+          ? { member_admin_receipt_no: createdPayment.member_admin_receipt_no ?? null }
+          : {}),
         user_category: userCategory,
+        gst_mode: membershipGstMode,
         pass_or_booking_code: activatedMembership.pass_code,
         facility_code: facilityCode,
         facility_name: activatedMembership.facility?.name ?? 'Synthetic Athletic Track',
@@ -341,6 +469,7 @@ async function executeSettlementTransaction(
         facility_name: activatedMembership.facility?.name ?? 'Synthetic Athletic Track',
         status: activatedMembership.status,
         user_category: userCategory,
+        gst_mode: membershipGstMode,
         payment_mode: paymentMode,
         start_date: formatDateOnly(startDate),
         end_date: formatDateOnly(endDate),
@@ -351,6 +480,7 @@ async function executeSettlementTransaction(
       },
       membership: {
         ...activatedMembership,
+        gst_mode: membershipGstMode,
         start_date_formatted: formatDateOnly(startDate),
         end_date_formatted: formatDateOnly(endDate),
         pricing_breakdown: membershipPricingBreakdown,
@@ -451,102 +581,218 @@ async function executeSettlementTransaction(
       ? BookingType.FULL_COURT
       : BookingType.HALF_COURT;
 
-  const [tariff, publicTariff] = await Promise.all([
-    tx.tariff.findUnique({
-      where: {
-        uq_tariff_facility_category_type: {
-          facility_id: booking.facility_id,
-          user_category: userCategory,
-          booking_type: bookingType,
-        },
-      },
-    }),
-    userCategory === UserCategory.GOVT_PERSONNEL
-      ? tx.tariff.findUnique({
-          where: {
-            uq_tariff_facility_category_type: {
-              facility_id: booking.facility_id,
-              user_category: UserCategory.PUBLIC,
-              booking_type: bookingType,
-            },
-          },
-        })
-      : Promise.resolve(null),
-  ]);
-
-  const startMins = timeToMinutes(formatDateToTime(booking.start_time));
-  const endMins = timeToMinutes(formatDateToTime(booking.end_time));
-  const hours = Math.max(1, (endMins - startMins) / 60);
+  const bookingDateFormatted = formatDateOnly(booking.booking_date);
+  const savedBookingSnapshot = extractSavedPricingSnapshot(booking);
 
   let expectedBase: number;
   let expectedGst: number;
   let expectedTotal: number;
   let resolvedGstPercent = 18;
+  let resolvedGstMode: GstModeValue = normalizeGstMode((booking.facility as any)?.gst_mode);
+  let resolvedPricingTierLabel: string | null = (booking as any).pricing_tier_label ?? null;
+  let prebuiltBreakdown = savedBookingSnapshot;
 
-  if (tariff) {
-    const hourlyBase = Number(tariff.base_price);
-    resolvedGstPercent = Number(tariff.gst_percent ?? 18);
-    expectedBase = Math.round(hourlyBase * hours * 100) / 100;
-    expectedGst = Math.round(expectedBase * (resolvedGstPercent / 100) * 100) / 100;
-    expectedTotal = Math.round((expectedBase + expectedGst) * 100) / 100;
+  if (savedBookingSnapshot) {
+    // Honor the exact immutable pricing snapshot & gst_mode locked when POST /api/bookings/reserve ran
+    expectedBase = round2(Number(savedBookingSnapshot.taxable_subtotal));
+    expectedGst = round2(Number(savedBookingSnapshot.gst_amount));
+    expectedTotal = round2(Number(savedBookingSnapshot.final_total_paid));
+    resolvedGstPercent = savedBookingSnapshot.gst_rate;
+    resolvedGstMode = extractSavedGstMode(booking);
   } else {
-    expectedTotal = Math.round(Number(booking.total_amount) * 100) / 100;
-    expectedBase = Math.round((expectedTotal / 1.18) * 100) / 100;
-    expectedGst = Math.round((expectedTotal - expectedBase) * 100) / 100;
+    const counterpartCategory =
+      userCategory === UserCategory.GOVT_PERSONNEL
+        ? UserCategory.PUBLIC
+        : UserCategory.GOVT_PERSONNEL;
+
+    const [tariff, counterpartTariff] = await Promise.all([
+      tx.tariff.findUnique({
+        where: {
+          uq_tariff_facility_category_type: {
+            facility_id: booking.facility_id,
+            user_category: userCategory,
+            booking_type: bookingType,
+          },
+        },
+      }),
+      tx.tariff.findUnique({
+        where: {
+          uq_tariff_facility_category_type: {
+            facility_id: booking.facility_id,
+            user_category: counterpartCategory,
+            booking_type: bookingType,
+          },
+        },
+      }),
+    ]);
+
+    const slotDelegate = (tx as any).facilitySlot ?? (prisma as any).facilitySlot;
+    const managedSlotsForDate: any[] =
+      slotDelegate && typeof slotDelegate.findMany === 'function'
+        ? (
+            (await slotDelegate.findMany({
+              where: { facility_id: booking.facility_id },
+            })) as any[]
+          ).filter((s) => s.slot_date === null || s.slot_date === bookingDateFormatted)
+        : [];
+
+    if (tariff) {
+      const baseRates = extractFacilityBaseTariffRates(
+        (booking.facility ?? { is_partitionable: bookingType === BookingType.HALF_COURT }) as any,
+        [tariff, counterpartTariff].filter(Boolean)
+      );
+      const computed = computeSlotWindowBookingPricing({
+        managedSlots: managedSlotsForDate,
+        bookingDateStr: bookingDateFormatted,
+        startTime: booking.start_time,
+        endTime: booking.end_time,
+        baseRates,
+        userCategory,
+        bookingType,
+      });
+
+      expectedBase = computed.taxableSubtotal;
+      expectedGst = computed.gstAmount;
+      expectedTotal = computed.totalAmount;
+      resolvedGstPercent = computed.gstRate;
+      resolvedGstMode = computed.gstMode;
+      resolvedPricingTierLabel = resolvedPricingTierLabel ?? computed.pricingTierLabel;
+      prebuiltBreakdown = computed.pricingBreakdown;
+    } else {
+      expectedTotal = round2(Number(booking.total_amount));
+      expectedBase = round2(expectedTotal / 1.18);
+      expectedGst = round2(expectedTotal - expectedBase);
+    }
   }
+
+  const bookingSecurityDeposit = round2(Number((booking as any).security_deposit ?? 0));
+  const bookingAdmissionFee = round2(Number((booking as any).admission_fee ?? 0));
 
   const { baseAmount, gstAmount, totalAmount } = verifyAndResolveAmounts(
     expectedBase,
     expectedGst,
     expectedTotal,
     input,
-    resolvedGstPercent
+    resolvedGstPercent,
+    resolvedGstMode,
+    bookingSecurityDeposit
   );
 
-  const stdBookingBase =
-    userCategory === UserCategory.GOVT_PERSONNEL &&
-    publicTariff &&
-    Math.round(Number(publicTariff.base_price) * hours * 100) / 100 > baseAmount
-      ? Math.round(Number(publicTariff.base_price) * hours * 100) / 100
-      : baseAmount;
-  const bookingConcession = Math.max(0, Math.round((stdBookingBase - baseAmount) * 100) / 100);
-  const bookingConcessionPct =
-    stdBookingBase > 0 && bookingConcession > 0
-      ? Math.round((bookingConcession / stdBookingBase) * 1000) / 10
-      : 0;
-  const bookingPricingBreakdown = {
-    base_fee: stdBookingBase.toFixed(2),
-    concession_discount: bookingConcession.toFixed(2),
-    concession_percent: bookingConcessionPct,
-    taxable_subtotal: baseAmount.toFixed(2),
-    gst_rate: resolvedGstPercent,
-    gst_amount: gstAmount.toFixed(2),
-    final_total_paid: totalAmount.toFixed(2),
-  };
+  const bookingPricingBreakdown =
+    prebuiltBreakdown ??
+    buildPricingBreakdown({
+      taxableSubtotal: baseAmount,
+      standardPublicBase: null,
+      gstRate: resolvedGstPercent,
+      gstMode: resolvedGstMode,
+      gstAmount,
+      finalTotal: totalAmount,
+      userCategory,
+      securityDeposit: bookingSecurityDeposit,
+    });
+  const bookingSnapshotCols = toPersistedPricingSnapshot(
+    bookingPricingBreakdown,
+    resolvedGstMode
+  );
 
-  const receiptNo = await generateUniqueReceiptNo(tx);
+  // Unified Booking & GST Receipt ID: assign the exact same ID (`booking_code === receipt_no`)
+  let receiptNo = booking.booking_code;
+  let existingPendingPaymentToSettle: any | null = null;
+
+  const existingByReceipt = await tx.payment.findUnique({
+    where: { receipt_no: receiptNo },
+  });
+  if (existingByReceipt) {
+    if (
+      existingByReceipt.reference_type === PaymentReferenceType.SLOT_BOOKING &&
+      existingByReceipt.reference_id === booking.id &&
+      existingByReceipt.status !== PaymentStatus.SETTLED
+    ) {
+      existingPendingPaymentToSettle = existingByReceipt;
+    } else {
+      // Defensive fallback only if an unrelated payment already owns that receipt number
+      receiptNo = await generateUniqueReceiptNo(tx);
+    }
+  } else if (typeof (tx.payment as any).findFirst === 'function') {
+    const draftPending = await (tx.payment as any).findFirst({
+      where: {
+        reference_type: PaymentReferenceType.SLOT_BOOKING,
+        reference_id: booking.id,
+        status: {
+          in: [PaymentStatus.PENDING_RECONCILIATION, PaymentStatus.FAILED],
+        },
+      },
+      orderBy: { created_at: 'desc' },
+    });
+    if (draftPending) {
+      existingPendingPaymentToSettle = draftPending;
+    }
+  }
+
   const facilityCode = booking.facility?.code ?? FacilityCode.POLICE_TURF;
 
-  const createdPayment = await tx.payment.create({
-    data: {
-      receipt_no: receiptNo,
-      reference_type: PaymentReferenceType.SLOT_BOOKING,
-      reference_id: booking.id,
-      user_id: booking.user_id,
-      payment_mode: paymentMode,
-      base_amount: baseAmount.toFixed(2),
-      gst_amount: gstAmount.toFixed(2),
-      total_amount: totalAmount.toFixed(2),
-      status: PaymentStatus.SETTLED,
-      recorded_by_officer_id: recordedByOfficerId,
-    },
-  });
+  const paymentData = {
+    receipt_no: receiptNo,
+    reference_type: PaymentReferenceType.SLOT_BOOKING,
+    reference_id: booking.id,
+    user_id: booking.user_id,
+    payment_mode: paymentMode,
+    base_fee: bookingSnapshotCols.base_fee,
+    concession_discount: bookingSnapshotCols.concession_discount,
+    taxable_subtotal: bookingSnapshotCols.taxable_subtotal,
+    gst_rate: bookingSnapshotCols.gst_rate,
+    gst_mode: bookingSnapshotCols.gst_mode,
+    base_amount: baseAmount.toFixed(2),
+    gst_amount: gstAmount.toFixed(2),
+    security_deposit: bookingSecurityDeposit.toFixed(2),
+    admission_fee: bookingAdmissionFee.toFixed(2),
+    total_amount: totalAmount.toFixed(2),
+    total_paid: bookingSnapshotCols.total_paid,
+    status: PaymentStatus.SETTLED,
+    recorded_by_officer_id: recordedByOfficerId,
+  } as any;
+
+  const createdPayment =
+    existingPendingPaymentToSettle && typeof (tx.payment as any).update === 'function'
+      ? await (tx.payment as any).update({
+          where: { id: existingPendingPaymentToSettle.id },
+          data: paymentData,
+        })
+      : await tx.payment.create({
+          data: paymentData,
+        });
+
+  // Persist one-time Badminton admission payment flag so subsequent monthly renewals never double-charge
+  if (
+    facilityCode === FacilityCode.BADMINTON_COURT &&
+    bookingAdmissionFee > 0 &&
+    typeof (tx.user as any)?.update === 'function'
+  ) {
+    await (tx.user as any)
+      .update({
+        where: { id: booking.user_id },
+        data: { badminton_admission_paid: true },
+      })
+      .catch(() => {});
+  }
 
   const confirmedBooking = await tx.slotBooking.update({
     where: { id: booking.id },
     data: {
       status: SlotBookingStatus.CONFIRMED,
-    },
+      holdExpiresAt: null,
+      pricing_tier_label: resolvedPricingTierLabel,
+      base_fee: bookingSnapshotCols.base_fee,
+      concession_discount: bookingSnapshotCols.concession_discount,
+      taxable_subtotal: bookingSnapshotCols.taxable_subtotal,
+      gst_rate: bookingSnapshotCols.gst_rate,
+      gst_mode: bookingSnapshotCols.gst_mode,
+      gst_amount: bookingSnapshotCols.gst_amount,
+      security_deposit: bookingSecurityDeposit.toFixed(2),
+      admission_fee: bookingAdmissionFee.toFixed(2),
+      total_amount: totalAmount.toFixed(2),
+      total_paid: bookingSnapshotCols.total_paid,
+    } as any,
     include: {
       facility: true,
       user: {
@@ -560,13 +806,24 @@ async function executeSettlementTransaction(
     },
   });
 
+  const publicSafeBookingPayment = sanitizePaymentForApi(createdPayment, {
+    stripAdminFields: paymentMode !== PaymentMode.OFFICE_RECEIPT,
+  });
+
   return {
     payment: {
-      ...createdPayment,
+      ...publicSafeBookingPayment,
+      ...(paymentMode === PaymentMode.OFFICE_RECEIPT
+        ? { member_admin_receipt_no: createdPayment.member_admin_receipt_no ?? null }
+        : {}),
       user_category: userCategory,
+      gst_mode: resolvedGstMode,
+      security_deposit: bookingSecurityDeposit.toFixed(2),
+      admission_fee: bookingAdmissionFee.toFixed(2),
       pass_or_booking_code: confirmedBooking.booking_code,
       facility_code: facilityCode,
       facility_name: confirmedBooking.facility?.name ?? 'Sports Facility',
+      pricing_tier_label: resolvedPricingTierLabel,
       pricing_breakdown: bookingPricingBreakdown,
     },
     receipt: {
@@ -577,20 +834,33 @@ async function executeSettlementTransaction(
       facility_code: facilityCode,
       facility_name: confirmedBooking.facility?.name ?? 'Sports Facility',
       status: confirmedBooking.status,
+      activity_mode: (confirmedBooking as any).activity_mode ?? 'REGULAR',
       user_category: userCategory,
+      gst_mode: resolvedGstMode,
+      security_deposit: bookingSecurityDeposit.toFixed(2),
+      admission_fee: bookingAdmissionFee.toFixed(2),
       payment_mode: paymentMode,
       booking_date: formatDateOnly(confirmedBooking.booking_date),
       start_time: formatDateToTime(confirmedBooking.start_time),
-      end_time: formatDateToTime(confirmedBooking.end_time),
+      end_time: formatEndDateToTime(confirmedBooking.end_time, confirmedBooking.start_time),
       court_partition: confirmedBooking.court_partition,
+      pricing_tier_label: resolvedPricingTierLabel,
       pricing_breakdown: bookingPricingBreakdown,
       issued_at: createdPayment.created_at,
     },
     slot_booking: {
       ...confirmedBooking,
+      activity_mode: (confirmedBooking as any).activity_mode ?? 'REGULAR',
+      gst_mode: resolvedGstMode,
+      security_deposit: bookingSecurityDeposit.toFixed(2),
+      admission_fee: bookingAdmissionFee.toFixed(2),
       booking_date_formatted: formatDateOnly(confirmedBooking.booking_date),
       start_time_formatted: formatDateToTime(confirmedBooking.start_time),
-      end_time_formatted: formatDateToTime(confirmedBooking.end_time),
+      end_time_formatted: formatEndDateToTime(
+        confirmedBooking.end_time,
+        confirmedBooking.start_time
+      ),
+      pricing_tier_label: resolvedPricingTierLabel,
       pricing_breakdown: bookingPricingBreakdown,
     },
   };
@@ -602,68 +872,117 @@ async function executeSettlementTransaction(
  */
 async function enrichPaymentRecords(
   payments: any[],
-  options: { userRoleOverride?: UserRole } = {}
+  options: { userRoleOverride?: UserRole; stripAdminFields?: boolean } = {}
 ) {
   return Promise.all(
     payments.map(async (p) => {
-      const resolvedRole = options.userRoleOverride ?? p.user?.role ?? UserRole.PUBLIC;
+      const sanitizedPayment = {
+        ...sanitizePaymentForApi(p, { stripAdminFields: options.stripAdminFields }),
+        gatewayProvider: p.gatewayProvider ?? null,
+        gatewayOrderId: p.gatewayOrderId ?? null,
+        gatewayPaymentId: p.gatewayPaymentId ?? null,
+        gatewayRefundId: p.gatewayRefundId ?? null,
+        refundedAmount:
+          p.refundedAmount !== null && p.refundedAmount !== undefined
+            ? Number(p.refundedAmount).toFixed(2)
+            : null,
+        refundStatus: normalizePaymentRefundStatus(p.refundStatus),
+        refundedAt: p.refundedAt ?? null,
+      };
+      const resolvedRole =
+        options.userRoleOverride ?? sanitizedPayment.user?.role ?? UserRole.PUBLIC;
       const userCategory =
         resolvedRole === UserRole.GOVT_PERSONNEL
           ? UserCategory.GOVT_PERSONNEL
           : UserCategory.PUBLIC;
 
-      const taxableSubtotal = Math.round(Number(p.base_amount ?? 0) * 100) / 100;
-      const gstAmount = Math.round(Number(p.gst_amount ?? 0) * 100) / 100;
-      const finalTotalPaid = Math.round(Number(p.total_amount ?? 0) * 100) / 100;
+      const taxableSubtotal = round2(Number(p.base_amount ?? 0));
+      const gstAmount = round2(Number(p.gst_amount ?? 0));
+      const finalTotalPaid = round2(Number(p.total_amount ?? 0));
+      const paymentSnapshot = extractSavedPricingSnapshot(p);
 
       if (p.reference_type === PaymentReferenceType.MEMBERSHIP) {
         const membership = await prisma.membership.findUnique({
           where: { id: p.reference_id },
           include: { facility: true },
         });
-        const publicTariff =
-          membership && userCategory === UserCategory.GOVT_PERSONNEL
-            ? await prisma.tariff.findUnique({
-                where: {
-                  uq_tariff_facility_category_type: {
-                    facility_id: membership.facility_id,
-                    user_category: UserCategory.PUBLIC,
-                    booking_type: BookingType.MONTHLY_PASS,
+
+        let pricingBreakdown =
+          paymentSnapshot ?? extractSavedPricingSnapshot(membership);
+
+        if (!pricingBreakdown) {
+          const publicTariff =
+            membership && userCategory === UserCategory.GOVT_PERSONNEL
+              ? await prisma.tariff.findUnique({
+                  where: {
+                    uq_tariff_facility_category_type: {
+                      facility_id: membership.facility_id,
+                      user_category: UserCategory.PUBLIC,
+                      booking_type: BookingType.MONTHLY_PASS,
+                    },
                   },
-                },
-              })
+                })
+              : null;
+          const months = Math.max(1, Number(membership?.duration_months ?? 1));
+          const standardPublicBase = publicTariff
+            ? round2(Number(publicTariff.base_price) * months)
             : null;
-        const months = Math.max(1, Number(membership?.duration_months ?? 1));
-        const stdBase =
-          userCategory === UserCategory.GOVT_PERSONNEL &&
-          publicTariff &&
-          Math.round(Number(publicTariff.base_price) * months * 100) / 100 > taxableSubtotal
-            ? Math.round(Number(publicTariff.base_price) * months * 100) / 100
-            : taxableSubtotal;
-        const conc = Math.max(0, Math.round((stdBase - taxableSubtotal) * 100) / 100);
-        const concPct = stdBase > 0 && conc > 0 ? Math.round((conc / stdBase) * 1000) / 10 : 0;
-        const gstRate =
-          taxableSubtotal > 0 ? Math.round((gstAmount / taxableSubtotal) * 1000) / 10 : 18;
+          const inferredGstRate =
+            taxableSubtotal > 0 ? round2((gstAmount / taxableSubtotal) * 100) : 18;
+
+          pricingBreakdown = buildPricingBreakdown({
+            taxableSubtotal,
+            standardPublicBase,
+            gstRate: inferredGstRate,
+            gstAmount,
+            finalTotal: finalTotalPaid,
+            userCategory,
+          });
+        }
+
+        const savedGstMode = extractSavedGstMode(
+          sanitizedPayment.gst_mode ? sanitizedPayment : membership
+        );
+        const paymentNotes = typeof sanitizedPayment.notes === 'string' ? sanitizedPayment.notes : '';
+        const facCode = membership?.facility?.code ?? null;
+        let resolvedDurationMonths = Math.max(1, Number(membership?.duration_months ?? 1));
+        if (/\b1[-\s]?Month\b/i.test(paymentNotes)) {
+          resolvedDurationMonths = 1;
+        } else if (/\b6[-\s]?Month\b/i.test(paymentNotes)) {
+          resolvedDurationMonths = 6;
+        } else if (facCode === FacilityCode.SYNTHETIC_TRACK && taxableSubtotal > 0) {
+          // Infer historical payment duration cleanly even if the membership row was later renewed on another plan
+          const monthlyReference = userCategory === UserCategory.GOVT_PERSONNEL ? 250 : 333.33;
+          const sixMonthReference = userCategory === UserCategory.GOVT_PERSONNEL ? 1500 : 2000;
+          if (Math.abs(taxableSubtotal - monthlyReference) <= 5) {
+            resolvedDurationMonths = 1;
+          } else if (Math.abs(taxableSubtotal - sixMonthReference) <= 5) {
+            resolvedDurationMonths = 6;
+          }
+        }
+        const resolvedPlanLabel =
+          facCode === FacilityCode.BADMINTON_COURT
+            ? 'Monthly Indoor Badminton Batch'
+            : facCode === FacilityCode.SYNTHETIC_TRACK
+              ? resolvedDurationMonths === 1
+                ? '1-Month Synthetic Track Pass'
+                : `${resolvedDurationMonths}-Month Synthetic Track Pass`
+              : `${resolvedDurationMonths}-Month Sports Pass`;
 
         const baseRecord: Record<string, any> = {
-          ...p,
+          ...sanitizedPayment,
           user_category: userCategory,
+          gst_mode: savedGstMode,
           pass_or_booking_code: membership?.pass_code ?? null,
-          facility_code: membership?.facility?.code ?? null,
+          facility_code: facCode,
           facility_name: membership?.facility?.name ?? null,
-          pricing_breakdown: {
-            base_fee: stdBase.toFixed(2),
-            concession_discount: conc.toFixed(2),
-            concession_percent: concPct,
-            taxable_subtotal: taxableSubtotal.toFixed(2),
-            gst_rate: gstRate,
-            gst_amount: gstAmount.toFixed(2),
-            final_total_paid: finalTotalPaid.toFixed(2),
-          },
+          plan_label: resolvedPlanLabel,
+          pricing_breakdown: pricingBreakdown,
           reference_details: membership
             ? {
                 pass_code: membership.pass_code,
-                duration_months: membership.duration_months,
+                plan_label: resolvedPlanLabel,
+                duration_months: resolvedDurationMonths,
                 session_window: membership.session_window,
                 status: membership.status,
                 start_date: membership.start_date
@@ -680,63 +999,75 @@ async function enrichPaymentRecords(
         where: { id: p.reference_id },
         include: { facility: true },
       });
-      const bookingType =
-        booking?.court_partition === CourtPartition.FULL
-          ? BookingType.FULL_COURT
-          : BookingType.HALF_COURT;
-      const publicTariff =
-        booking && userCategory === UserCategory.GOVT_PERSONNEL
-          ? await prisma.tariff.findUnique({
-              where: {
-                uq_tariff_facility_category_type: {
-                  facility_id: booking.facility_id,
-                  user_category: UserCategory.PUBLIC,
-                  booking_type: bookingType,
-                },
-              },
-            })
-          : null;
-      const hours = booking
-        ? Math.max(
-            1,
-            (timeToMinutes(formatDateToTime(booking.end_time)) -
-              timeToMinutes(formatDateToTime(booking.start_time))) /
-              60
-          )
-        : 1;
-      const stdBase =
-        userCategory === UserCategory.GOVT_PERSONNEL &&
-        publicTariff &&
-        Math.round(Number(publicTariff.base_price) * hours * 100) / 100 > taxableSubtotal
-          ? Math.round(Number(publicTariff.base_price) * hours * 100) / 100
-          : taxableSubtotal;
-      const conc = Math.max(0, Math.round((stdBase - taxableSubtotal) * 100) / 100);
-      const concPct = stdBase > 0 && conc > 0 ? Math.round((conc / stdBase) * 1000) / 10 : 0;
-      const gstRate =
-        taxableSubtotal > 0 ? Math.round((gstAmount / taxableSubtotal) * 1000) / 10 : 18;
 
+      let pricingBreakdown = paymentSnapshot ?? extractSavedPricingSnapshot(booking);
+
+      if (!pricingBreakdown) {
+        const bookingType =
+          booking?.court_partition === CourtPartition.FULL
+            ? BookingType.FULL_COURT
+            : BookingType.HALF_COURT;
+        const publicTariff =
+          booking && userCategory === UserCategory.GOVT_PERSONNEL
+            ? await prisma.tariff.findUnique({
+                where: {
+                  uq_tariff_facility_category_type: {
+                    facility_id: booking.facility_id,
+                    user_category: UserCategory.PUBLIC,
+                    booking_type: bookingType,
+                  },
+                },
+              })
+            : null;
+        const hours = booking
+          ? Math.max(
+              1,
+              (() => {
+                const bStart = timeToMinutes(formatDateToTime(booking.start_time));
+                const bEnd = endTimeToMinutes(
+                  formatEndDateToTime(booking.end_time, booking.start_time),
+                  bStart
+                );
+                return (bEnd - bStart) / 60;
+              })()
+            )
+          : 1;
+        const standardPublicBase = publicTariff
+          ? round2(Number(publicTariff.base_price) * hours)
+          : null;
+        const inferredGstRate =
+          taxableSubtotal > 0 ? round2((gstAmount / taxableSubtotal) * 100) : 18;
+
+        pricingBreakdown = buildPricingBreakdown({
+          taxableSubtotal,
+          standardPublicBase,
+          gstRate: inferredGstRate,
+          gstAmount,
+          finalTotal: finalTotalPaid,
+          userCategory,
+        });
+      }
+
+      const savedGstMode = extractSavedGstMode(
+        sanitizedPayment.gst_mode ? sanitizedPayment : booking
+      );
       const baseRecord: Record<string, any> = {
-        ...p,
+        ...sanitizedPayment,
         user_category: userCategory,
+        gst_mode: savedGstMode,
         pass_or_booking_code: booking?.booking_code ?? null,
         facility_code: booking?.facility?.code ?? null,
         facility_name: booking?.facility?.name ?? null,
-        pricing_breakdown: {
-          base_fee: stdBase.toFixed(2),
-          concession_discount: conc.toFixed(2),
-          concession_percent: concPct,
-          taxable_subtotal: taxableSubtotal.toFixed(2),
-          gst_rate: gstRate,
-          gst_amount: gstAmount.toFixed(2),
-          final_total_paid: finalTotalPaid.toFixed(2),
-        },
+        pricing_tier_label: (booking as any)?.pricing_tier_label ?? null,
+        pricing_breakdown: pricingBreakdown,
         reference_details: booking
           ? {
               booking_code: booking.booking_code,
               booking_date: formatDateOnly(booking.booking_date),
               start_time: formatDateToTime(booking.start_time),
-              end_time: formatDateToTime(booking.end_time),
+              end_time: formatEndDateToTime(booking.end_time, booking.start_time),
               court_partition: booking.court_partition,
+              pricing_tier_label: (booking as any).pricing_tier_label ?? null,
               status: booking.status,
             }
           : null,
@@ -753,6 +1084,17 @@ export class PaymentsService {
    * via ONLINE_GATEWAY inside a Prisma transaction and issues a structured booking confirmation receipt.
    */
   static async settleOnlinePayment(user: AuthenticatedUser, input: SettlePaymentInput) {
+    if (input.reference_type === PaymentReferenceType.SLOT_BOOKING) {
+      await releaseExpiredBookingHolds();
+    }
+
+    if (getPaymentProviderConfig().provider === 'razorpay') {
+      const gatewayResult = await RazorpayService.createOrderForSettleInput(user, input);
+      if (gatewayResult.requiresGateway) {
+        return gatewayResult.payload;
+      }
+    }
+
     const runTx = async (tx: DbTxClient) =>
       executeSettlementTransaction(tx, {
         actor: user,
@@ -777,6 +1119,10 @@ export class PaymentsService {
     input: OfficeReceiptInput,
     ipAddress: string
   ) {
+    if (input.reference_type === PaymentReferenceType.SLOT_BOOKING) {
+      await releaseExpiredBookingHolds();
+    }
+
     const runTx = async (tx: DbTxClient) =>
       executeSettlementTransaction(tx, {
         actor: officer,
@@ -807,9 +1153,15 @@ export class PaymentsService {
         pass_or_booking_code: result.receipt.booking_or_pass_code,
         facility_code: result.receipt.facility_code,
         user_id: result.payment.user_id,
+        base_fee: result.receipt.pricing_breakdown.base_fee,
+        concession_discount: result.receipt.pricing_breakdown.concession_discount,
+        taxable_subtotal: result.receipt.pricing_breakdown.taxable_subtotal,
+        gst_rate: result.receipt.pricing_breakdown.gst_rate,
+        gst_mode: result.receipt.gst_mode,
         base_amount: String(result.payment.base_amount),
         gst_amount: String(result.payment.gst_amount),
         total_amount: String(result.payment.total_amount),
+        total_paid: result.receipt.pricing_breakdown.final_total_paid,
         treasury_challan_no: input.treasury_challan_no ?? null,
         remarks: input.remarks ?? null,
         reason:
@@ -829,6 +1181,10 @@ export class PaymentsService {
    * Returns the logged-in user's receipt history with pass/booking details.
    */
   static async getMyPayments(user: AuthenticatedUser) {
+    if (isBookingRefundsEnabled()) {
+      await RazorpayService.reconcilePendingRefunds({ userId: user.id }).catch(() => {});
+    }
+
     const payments = await prisma.payment.findMany({
       where: { user_id: user.id },
       include: {
@@ -843,112 +1199,19 @@ export class PaymentsService {
       orderBy: { created_at: 'desc' },
     });
 
-    const enriched = await enrichPaymentRecords(payments, {
+    const visiblePayments = payments.filter(
+      (p) =>
+        !(
+          p.status === PaymentStatus.PENDING_RECONCILIATION &&
+          typeof p.receipt_no === 'string' &&
+          p.receipt_no.startsWith('RZP-')
+        )
+    );
+
+    const enriched = await enrichPaymentRecords(visiblePayments, {
       userRoleOverride: user.role,
+      stripAdminFields: true,
     });
     return { payments: enriched };
-  }
-
-  /**
-   * GET /api/admin/payments (`STAFF_ADMIN` only)
-   * Filterable admin payment ledger with revenue summary KPIs.
-   */
-  static async listAdminPayments(filters: AdminPaymentFilterQuery) {
-    const allPayments = await prisma.payment.findMany({
-      where: {
-        ...(filters.payment_mode ? { payment_mode: filters.payment_mode } : {}),
-        ...(filters.reference_type ? { reference_type: filters.reference_type } : {}),
-        ...(filters.status ? { status: filters.status } : {}),
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            full_name: true,
-            email: true,
-            role: true,
-          },
-        },
-        recorded_by_officer: {
-          select: {
-            id: true,
-            username: true,
-            full_name: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-    });
-
-    const enriched = await enrichPaymentRecords(allPayments);
-
-    const fromTimestamp = filters.from_date
-      ? new Date(`${filters.from_date}T00:00:00.000Z`).getTime()
-      : null;
-    const toTimestamp = filters.to_date
-      ? new Date(`${filters.to_date}T23:59:59.999Z`).getTime()
-      : null;
-
-    const filtered = enriched.filter((p) => {
-      if (filters.facility_code && p.facility_code !== filters.facility_code) {
-        return false;
-      }
-      if (fromTimestamp !== null && new Date(p.created_at).getTime() < fromTimestamp) {
-        return false;
-      }
-      if (toTimestamp !== null && new Date(p.created_at).getTime() > toTimestamp) {
-        return false;
-      }
-      if (filters.search) {
-        const q = filters.search.toLowerCase();
-        const matchesReceipt = p.receipt_no.toLowerCase().includes(q);
-        const matchesCode = (p.pass_or_booking_code ?? '').toLowerCase().includes(q);
-        const matchesUser =
-          (p.user?.username ?? '').toLowerCase().includes(q) ||
-          (p.user?.full_name ?? '').toLowerCase().includes(q);
-        if (!matchesReceipt && !matchesCode && !matchesUser) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    const settledOnly = filtered.filter((p) => p.status === PaymentStatus.SETTLED);
-
-    const sumField = (items: any[], field: 'base_amount' | 'gst_amount' | 'total_amount') =>
-      (
-        Math.round(
-          items.reduce((acc, item) => acc + Number(item[field] ?? 0), 0) * 100
-        ) / 100
-      ).toFixed(2);
-
-    const summary = {
-      total_transactions: settledOnly.length,
-      total_base_amount: sumField(settledOnly, 'base_amount'),
-      total_gst_amount: sumField(settledOnly, 'gst_amount'),
-      total_revenue: sumField(settledOnly, 'total_amount'),
-      online_gateway_revenue: sumField(
-        settledOnly.filter((p) => p.payment_mode === PaymentMode.ONLINE_GATEWAY),
-        'total_amount'
-      ),
-      office_receipt_revenue: sumField(
-        settledOnly.filter((p) => p.payment_mode === PaymentMode.OFFICE_RECEIPT),
-        'total_amount'
-      ),
-      membership_revenue: sumField(
-        settledOnly.filter((p) => p.reference_type === PaymentReferenceType.MEMBERSHIP),
-        'total_amount'
-      ),
-      slot_booking_revenue: sumField(
-        settledOnly.filter((p) => p.reference_type === PaymentReferenceType.SLOT_BOOKING),
-        'total_amount'
-      ),
-    };
-
-    return {
-      summary,
-      payments: filtered,
-    };
   }
 }

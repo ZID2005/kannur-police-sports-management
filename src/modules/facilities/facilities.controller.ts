@@ -29,7 +29,41 @@ export class FacilitiesController {
       const code = req.params.code;
       const date = req.query.date as string;
 
-      const result = await FacilitiesService.getPublicFacilitySlots(code, date);
+      const result = await FacilitiesService.getPublicFacilitySlots(
+        code,
+        date,
+        req.user?.role,
+        req.user?.id
+      );
+
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/facilities/:code/availability-summary?start_date=YYYY-MM-DD&days=7
+   * Lightweight multi-day availability rollup (up to 14 days) for the Member Portal 7-day date strip.
+   */
+  static async getAvailabilitySummary(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const code = req.params.code;
+      const startDate = req.query.start_date as string | undefined;
+      const days = Number(req.query.days ?? 7);
+
+      const result = await FacilitiesService.getFacilityAvailabilitySummary(
+        code,
+        startDate,
+        days
+      );
 
       res.status(200).json({
         success: true,

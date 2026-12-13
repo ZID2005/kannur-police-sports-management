@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CalendarDays,
@@ -8,8 +8,8 @@ import {
   Clock,
   Copy,
   CreditCard,
+  IdCard,
   Info,
-  Loader2,
   Printer,
   ReceiptText,
   ShieldCheck,
@@ -23,13 +23,17 @@ import {
   type ApiPaymentRecord,
   type ApiSettlePaymentResponse,
 } from '@/api/client';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { GatewayReferenceStrip } from '@/components/payments/RefundStatusBadge';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { ACTIVATED_PASS_STORAGE_KEY } from '@/pages/public/membership/MembershipPage';
+import { prefetchUserMemberships } from '@/utils/idCardCache';
+import { formatFyGstCaption } from '@/utils/gstCalc';
 import '@/styles/bookings.css';
 
 function formatPassDate(dateStr?: string | null): string {
-  if (!dateStr) return 'Active';
+  if (!dateStr) return '—';
   const d = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return dateStr;
   return d.toLocaleDateString('en-IN', {
@@ -55,6 +59,8 @@ function formatInr(amount?: string | number | null): string {
  */
 export default function MembershipPassPage() {
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const requestedReceiptNo = searchParams.get('receipt')?.trim() || null;
   const { user } = useAuth();
   const { t } = useLanguage();
 
@@ -66,25 +72,30 @@ export default function MembershipPassPage() {
 
   useEffect(() => {
     const stateSettled = (location.state as ApiSettlePaymentResponse | null) ?? null;
-    if (stateSettled?.membership) {
+    if (
+      stateSettled?.membership &&
+      (!requestedReceiptNo || stateSettled.payment?.receipt_no === requestedReceiptNo)
+    ) {
       setLiveMembership(stateSettled.membership);
       setLivePayment(stateSettled.payment);
       setLoading(false);
       return;
     }
 
-    try {
-      const storedRaw = window.sessionStorage.getItem(ACTIVATED_PASS_STORAGE_KEY);
-      if (storedRaw) {
-        const parsed = JSON.parse(storedRaw) as ApiSettlePaymentResponse;
-        if (parsed.membership) {
-          setLiveMembership(parsed.membership);
-          setLivePayment(parsed.payment);
-          setLoading(false);
+    if (!requestedReceiptNo) {
+      try {
+        const storedRaw = window.sessionStorage.getItem(ACTIVATED_PASS_STORAGE_KEY);
+        if (storedRaw) {
+          const parsed = JSON.parse(storedRaw) as ApiSettlePaymentResponse;
+          if (parsed.membership) {
+            setLiveMembership(parsed.membership);
+            setLivePayment(parsed.payment);
+            setLoading(false);
+          }
         }
+      } catch {
+        // Ignore storage failure
       }
-    } catch {
-      // Ignore storage failure
     }
 
     if (!user) {
@@ -106,9 +117,23 @@ export default function MembershipPassPage() {
         if (activePass) {
           setLiveMembership(activePass);
           const matchingPayment =
+            (requestedReceiptNo
+              ? payRes.payments.find(
+                (p) =>
+                  p.reference_type === 'MEMBERSHIP' &&
+                  p.receipt_no === requestedReceiptNo,
+              )
+              : null) ??
+            payRes.payments.find(
+              (p) =>
+                p.reference_type === 'MEMBERSHIP' &&
+                p.reference_id === activePass.id &&
+                p.status === 'SETTLED',
+            ) ??
             payRes.payments.find(
               (p) => p.reference_type === 'MEMBERSHIP' && p.reference_id === activePass.id,
-            ) ?? null;
+            ) ??
+            null;
           if (matchingPayment) setLivePayment(matchingPayment);
         }
       })
@@ -119,7 +144,7 @@ export default function MembershipPassPage() {
     return () => {
       active = false;
     };
-  }, [location.state, user]);
+  }, [location.state, requestedReceiptNo, user]);
 
   const breakdown = useMemo<ApiPaymentPricingBreakdown | null>(() => {
     if (!liveMembership) return null;
@@ -136,24 +161,35 @@ export default function MembershipPassPage() {
       livePayment?.total_amount ?? liveMembership.calculated_tariff?.total_amount ?? 0,
     );
 
+    const inferredGstRate =
+      liveMembership.calculated_tariff?.gst_percent !== undefined
+        ? Number(liveMembership.calculated_tariff.gst_percent)
+        : taxable > 0
+          ? Math.round((gst / taxable) * 10000) / 100
+          : 0;
+
     return {
       base_fee: taxable.toFixed(2),
       concession_discount: '0.00',
       concession_percent: 0,
       taxable_subtotal: taxable.toFixed(2),
-      gst_rate: 18,
+      gst_rate: inferredGstRate,
       gst_amount: gst.toFixed(2),
       final_total_paid: total.toFixed(2),
     };
   }, [liveMembership, livePayment]);
 
+  const officialReceiptId = livePayment?.receipt_no ?? liveMembership?.pass_code ?? '';
+  const fySerialCaption = formatFyGstCaption(officialReceiptId);
+
   const handleCopyRef = async () => {
     if (!liveMembership) return;
+    const valueToCopy = officialReceiptId || liveMembership.pass_code;
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(liveMembership.pass_code).catch(() => {});
+      await navigator.clipboard.writeText(valueToCopy).catch(() => { });
     }
     setCopiedCode(true);
-    setToastMessage(`Copied membership reference ${liveMembership.pass_code}`);
+    setToastMessage(`Copied Official Receipt ID ${valueToCopy}`);
     window.setTimeout(() => {
       setCopiedCode(false);
       setToastMessage(null);
@@ -181,24 +217,33 @@ export default function MembershipPassPage() {
             className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#64748B] hover:text-[#0F172A] transition-colors group"
           >
             <ArrowLeft className="w-4 h-4 transition-transform duration-200 group-hover:-translate-x-0.5" />
-            <span>{t('Back to home', 'ഹോമിലേക്ക് മടങ്ങുക')}</span>
+            <span>{t('Back to home')}</span>
           </Link>
 
-          <Link
-            to="/my-bookings"
-            className="text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC] transition-colors"
-          >
-            {t('View My Bookings →', 'എന്റെ ബുക്കിംഗുകൾ →')}
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/id-card"
+              onPointerEnter={() => prefetchUserMemberships(user?.id)}
+              onFocus={() => prefetchUserMemberships(user?.id)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[13px] font-semibold transition-colors"
+            >
+              <IdCard className="w-3.5 h-3.5" />
+              <span>{t('View 3D Member ID Card')}</span>
+            </Link>
+            <Link
+              to="/my-bookings"
+              className="text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC] transition-colors"
+            >
+              {t('View My Bookings →')}
+            </Link>
+          </div>
         </div>
 
         {loading ? (
-          <div className="rounded-[24px] bg-white/85 border border-slate-200/85 p-12 flex flex-col items-center justify-center gap-3 text-[#64748B]">
-            <Loader2 className="w-6 h-6 animate-spin text-[#165DF5]" />
-            <span className="text-[14px] font-medium">
-              {t('Loading membership receipt...', 'അംഗത്വ രസീത് ലോഡ് ചെയ്യുന്നു...')}
-            </span>
-          </div>
+          <PageLoader
+            kind="wave"
+            caption={t('Loading membership receipt...')}
+          />
         ) : !liveMembership ? (
           <div className="rounded-[26px] bg-white/90 border border-slate-200/85 p-9 text-center max-w-lg mx-auto flex flex-col items-center gap-4">
             <span className="w-12 h-12 rounded-2xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center">
@@ -206,17 +251,14 @@ export default function MembershipPassPage() {
             </span>
             <div>
               <h1 className="font-display text-[21px] font-bold text-[#0F172A]">
-                {t('No Active Track Membership', 'സജീവ ട്രാക്ക് അംഗത്വമില്ല')}
+                {t('No Active Track Membership')}
               </h1>
               <p className="text-[13.5px] text-[#64748B] mt-1">
-                {t(
-                  'Enroll in a monthly Synthetic Track plan to receive your instant confirmation and GST fee receipt.',
-                  'സിന്തറ്റിക് ട്രാക്ക് അംഗത്വം എടുത്ത് ഉടൻ ഫീസ് രസീത് നേടുക.',
-                )}
+                {t('Enroll in a monthly Synthetic Track plan to receive your instant confirmation and GST fee receipt.')}
               </p>
             </div>
             <Link to="/membership" className="btn-primary !h-11 px-6 text-[14px] inline-flex items-center">
-              {t('Get Track Membership', 'ട്രാക്ക് അംഗത്വം നേടുക')}
+              {t('Get Track Membership')}
             </Link>
           </div>
         ) : (
@@ -231,10 +273,10 @@ export default function MembershipPassPage() {
                 </span>
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-[0.09em] text-[#165DF5]">
-                    {t('Kannur City Police • Sports Complex', 'കണ്ണൂർ സിറ്റി പോലീസ് • കായിക സമുച്ചയം')}
+                    {t('Kannur City Police • Sports Complex')}
                   </p>
                   <h1 className="font-display text-[22px] sm:text-[25px] font-extrabold text-[#0F172A] tracking-[-0.025em] leading-tight mt-0.5">
-                    {t('Track Membership Confirmation & Receipt', 'ട്രാക്ക് അംഗത്വ സ്ഥിരീകരണവും ഫീസ് രസീതും')}
+                    {t('Track Membership Confirmation & Receipt')}
                   </h1>
                 </div>
               </div>
@@ -245,45 +287,55 @@ export default function MembershipPassPage() {
                   {liveMembership.status}
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                    isGovt
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${isGovt
                       ? 'bg-blue-50 border-blue-200 text-[#0F50DC]'
                       : 'bg-slate-100 border-slate-200 text-[#334155]'
-                  }`}
+                    }`}
                 >
                   <ShieldCheck className="w-3 h-3" />
-                  {isGovt ? t('Govt / Police', 'സർക്കാർ / പോലീസ്') : t('General Public', 'പൊതുജനം')}
+                  {isGovt ? t('Govt / Police') : t('General Public')}
                 </span>
               </div>
             </div>
 
-            {/* Reference IDs */}
-            <div className="px-6 py-4 sm:px-8 bg-slate-50/90 border-b border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                  {t('Membership Reference ID', 'അംഗത്വ റഫറൻസ് ഐഡി')}
+            {/* Single Unified Official Receipt Header Strip (zero admin_receipt_no) */}
+            <div className="px-6 py-4 sm:px-8 bg-slate-50/90 border-b border-slate-200/80 flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#64748B]">
+                  {t('Official Receipt ID')}
                 </span>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="font-mono text-[15px] font-bold text-[#0F172A]">
-                    {liveMembership.pass_code}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyRef}
-                    className="print:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-semibold text-[#475569] hover:text-[#165DF5]"
-                  >
-                    {copiedCode ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedCode ? t('Copied', 'പകർത്തി') : t('Copy', 'പകർത്തുക')}</span>
-                  </button>
-                </div>
+                <span className="text-[11.5px] font-medium text-[#64748B] tabular-nums">
+                  {fySerialCaption}
+                </span>
               </div>
-              <div className="sm:text-right">
-                <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                  {t('Receipt Number', 'രസീത് നമ്പർ')}
-                </span>
-                <p className="font-mono text-[14px] font-semibold text-[#334155] mt-0.5">
-                  {livePayment?.receipt_no ?? t('Recorded in ledger', 'ലെഡ്ജറിൽ രേഖപ്പെടുത്തി')}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-[16px] sm:text-[17.5px] font-extrabold text-[#0F172A] tracking-[0.02em] break-all">
+                    {officialReceiptId}
+                  </span>
+                  {livePayment?.receipt_no && liveMembership.pass_code && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-slate-200/90 font-mono text-[11.5px] font-semibold text-[#475569]">
+                      Pass {liveMembership.pass_code}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyRef}
+                  className="print:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-[#165DF5]/50 text-[11.5px] font-semibold text-[#475569] hover:text-[#165DF5] shadow-sm transition shrink-0"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="text-emerald-700">{t('Copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{t('Copy')}</span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -295,7 +347,7 @@ export default function MembershipPassPage() {
                 </span>
                 <div>
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                    {t('Member', 'അംഗം')}
+                    {t('Member')}
                   </span>
                   <p className="text-[15px] font-bold text-[#0F172A] mt-0.5">
                     {user?.full_name ?? liveMembership.user?.full_name ?? 'Registered Member'}
@@ -312,14 +364,16 @@ export default function MembershipPassPage() {
                 </span>
                 <div>
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                    {t('Validity Period', 'കാലാവധി')}
+                    {t('Validity Period')}
                   </span>
                   <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5 tabular-nums">
-                    {formatPassDate(liveMembership.start_date)} – {formatPassDate(liveMembership.end_date)}
+                    {formatPassDate(liveMembership.valid_from ?? liveMembership.start_date)} –{' '}
+                    {formatPassDate(liveMembership.valid_until ?? liveMembership.end_date)}
                   </p>
                   <p className="text-[12px] font-semibold text-[#165DF5]">
-                    {liveMembership.duration_months}{' '}
-                    {liveMembership.duration_months === 1 ? 'Month Plan' : 'Months Plan'}
+                    {livePayment?.plan_label ??
+                      `${liveMembership.duration_months} ${liveMembership.duration_months === 1 ? 'Month Plan' : 'Months Plan'
+                      }`}
                   </p>
                 </div>
               </div>
@@ -330,7 +384,7 @@ export default function MembershipPassPage() {
                 </span>
                 <div>
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                    {t('Facility & Session Window', 'വേദിയും സമയവും')}
+                    {t('Facility & Session Window')}
                   </span>
                   <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5">
                     {liveMembership.facility?.name ?? 'Synthetic 400m Athletic Track'}
@@ -347,13 +401,22 @@ export default function MembershipPassPage() {
                 </span>
                 <div>
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                    {t('Payment Mode', 'പേയ്‌മെന്റ് രീതി')}
+                    {t('Payment Mode')}
                   </span>
                   <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5">
                     {livePayment?.payment_mode === 'OFFICE_RECEIPT'
-                      ? t('Office Counter Receipt', 'ഓഫീസ് കൗണ്ടർ രസീത്')
-                      : t('Online Payment Settled', 'ഓൺലൈൻ പേയ്‌മെന്റ് പൂർത്തിയായി')}
+                      ? t('Office Counter Receipt')
+                      : t('Online Payment Settled')}
                   </p>
+                  <div className="mt-2">
+                    <GatewayReferenceStrip
+                      gatewayPaymentId={livePayment?.gatewayPaymentId}
+                      gatewayRefundId={livePayment?.gatewayRefundId}
+                      refundStatus={livePayment?.refundStatus}
+                      refundedAmount={livePayment?.refundedAmount}
+                      compact
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -362,11 +425,11 @@ export default function MembershipPassPage() {
             {breakdown && (
               <div className="px-6 py-6 sm:px-8">
                 <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#64748B] mb-3.5">
-                  {t('Official Fee Receipt Breakdown', 'ഔദ്യോഗിക ഫീസ് വിഭജനം')}
+                  {t('Official Fee Receipt Breakdown')}
                 </h2>
                 <div className="rounded-[18px] bg-slate-50/80 border border-slate-200/80 p-5 flex flex-col gap-2.5 text-[14px]">
                   <div className="flex items-center justify-between text-[#475569]">
-                    <span>{t('Base Fee', 'അടിസ്ഥാന ഫീസ്')}</span>
+                    <span>{t('Base Fee')}</span>
                     <span className="font-semibold text-[#0F172A] tabular-nums">
                       {formatInr(breakdown.base_fee)}
                     </span>
@@ -375,7 +438,7 @@ export default function MembershipPassPage() {
                   {(concessionAmount > 0 || isGovt) && (
                     <div className="flex items-center justify-between text-emerald-700">
                       <span className="font-medium">
-                        {t('Govt / Police Concession', 'സർക്കാർ / പോലീസ് ഇളവ്')}
+                        {t('Govt / Police Concession')}
                         {breakdown.concession_percent > 0 ? ` (${breakdown.concession_percent}%)` : ''}
                       </span>
                       <span className="font-semibold tabular-nums">
@@ -385,14 +448,18 @@ export default function MembershipPassPage() {
                   )}
 
                   <div className="flex items-center justify-between text-[#475569]">
-                    <span>{t('Taxable Subtotal', 'നികുതി ബാധകമായ തുക')}</span>
+                    <span>{t('Taxable Subtotal')}</span>
                     <span className="font-semibold text-[#0F172A] tabular-nums">
                       {formatInr(breakdown.taxable_subtotal)}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between text-[#475569]">
-                    <span>GST ({breakdown.gst_rate}%)</span>
+                    <span>
+                      {(livePayment?.gst_mode ?? liveMembership.gst_mode) === 'INCLUSIVE'
+                        ? `Incl. ${breakdown.gst_rate}% GST`
+                        : `+ ${breakdown.gst_rate}% GST`}
+                    </span>
                     <span className="font-semibold text-[#0F172A] tabular-nums">
                       {formatInr(breakdown.gst_amount)}
                     </span>
@@ -400,7 +467,7 @@ export default function MembershipPassPage() {
 
                   <div className="mt-1.5 pt-3.5 border-t border-dashed border-slate-300 flex items-center justify-between">
                     <span className="font-bold text-[#0F172A]">
-                      {t('Total Paid', 'ആകെ അടച്ച തുക')}
+                      {t('Total Paid')}
                     </span>
                     <span className="font-display text-[25px] font-extrabold text-[#165DF5] tabular-nums">
                       {formatInr(breakdown.final_total_paid)}
@@ -415,15 +482,19 @@ export default function MembershipPassPage() {
                     className="btn-primary !h-11 px-5 text-[13.5px] inline-flex items-center gap-2"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>{t('Print Receipt', 'രസീത് പ്രിന്റ് ചെയ്യുക')}</span>
+                    <span>{t('Print Receipt')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyRef}
                     className="btn-glass !h-11 px-4 text-[13.5px] inline-flex items-center gap-2"
                   >
-                    <Copy className="w-4 h-4 text-[#475569]" />
-                    <span>{t('Copy Reference ID', 'റഫറൻസ് പകർത്തുക')}</span>
+                    {copiedCode ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-[#475569]" />
+                    )}
+                    <span>{copiedCode ? t('Copied') : t('Copy ID')}</span>
                   </button>
                 </div>
               </div>
@@ -432,10 +503,7 @@ export default function MembershipPassPage() {
             <div className="px-6 py-4 sm:px-8 bg-slate-50/90 border-t border-slate-200/80 flex items-start gap-2.5 text-[12.5px] text-[#475569]">
               <Info className="w-4 h-4 text-[#165DF5] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
-                {t(
-                  'Please wear appropriate running shoes on the synthetic track surface and quote your Membership Reference ID if requested by ground staff.',
-                  'സിന്തറ്റിക് ട്രാക്കിൽ അനുയോജ്യമായ റണ്ണിംഗ് ഷൂസ് ധരിക്കുക. ആവശ്യമെങ്കിൽ അംഗത്വ റഫറൻസ് ഐഡി കാണിക്കുക.',
-                )}
+                {t('Please wear appropriate running shoes on the synthetic track surface and quote your Membership Reference ID if requested by ground staff.')}
               </p>
             </div>
           </article>
@@ -443,8 +511,8 @@ export default function MembershipPassPage() {
       </div>
 
       {toastMessage && (
-        <div className="print:hidden fixed bottom-6 right-6 z-50 bookings-toast-enter">
-          <div className="flex items-center gap-2.5 px-4 py-3 rounded-[14px] bg-[#0F172A] text-white border border-white/10 shadow-xl">
+        <div className="print:hidden fixed bottom-5 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 bookings-toast-enter">
+          <div className="flex items-center gap-2.5 px-4 py-3 rounded-[14px] bg-[#0F172A] text-white border border-white/10 shadow-xl sm:max-w-md">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="text-[13px] font-medium">{toastMessage}</span>
           </div>

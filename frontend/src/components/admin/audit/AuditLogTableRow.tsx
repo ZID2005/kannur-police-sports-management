@@ -52,41 +52,6 @@ function getEntityChipClass(entityType: AuditLogEntry['entityType']): string {
   }
 }
 
-function getCategoryPillClasses(actionCategory: string): {
-  pill: string;
-  dot: string;
-} {
-  const code = actionCategory.toUpperCase();
-  if (code.includes('PAYMENT') || code.includes('RECEIPT')) {
-    return {
-      pill: 'bg-emerald-50 text-emerald-700 border border-emerald-200/80',
-      dot: 'bg-emerald-500',
-    };
-  }
-  if (code.includes('BLOCK') || code.includes('DELETE') || code.includes('SUSPEND')) {
-    return {
-      pill: 'bg-amber-50 text-amber-800 border border-amber-200/80',
-      dot: 'bg-amber-500',
-    };
-  }
-  if (code.includes('FACILITY') || code.includes('SLOT')) {
-    return {
-      pill: 'bg-[#EFF5FF] text-[#165DF5] border border-[#DCE8FE]',
-      dot: 'bg-[#165DF5]',
-    };
-  }
-  if (code.includes('AUTH') || code.includes('LOGIN') || code.includes('USER')) {
-    return {
-      pill: 'bg-sky-50 text-sky-700 border border-sky-200/80',
-      dot: 'bg-sky-500',
-    };
-  }
-  return {
-    pill: 'bg-slate-100 text-slate-700 border border-slate-200/85',
-    dot: 'bg-slate-400',
-  };
-}
-
 /**
  * Strictly read-only table row for immutable audit log records.
  * No edit or delete controls are permitted on audit log entries.
@@ -97,7 +62,6 @@ export function AuditLogTableRow({
   onToggleExpand,
   delayMs = 0,
 }: AuditLogTableRowProps) {
-  const categoryStyle = getCategoryPillClasses(entry.actionCategory);
   const entityStyle = getEntityChipClass(entry.entityType);
   const displayOfficer = getConciseOfficerName(entry.officerName);
   const compactRef = formatCompactRef(entry.targetRefId);
@@ -144,9 +108,9 @@ export function AuditLogTableRow({
         {/* Action Type */}
         <td className="py-4 px-5 align-top whitespace-nowrap">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold ${categoryStyle.pill}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold ${entry.categoryBadgeClass}`}
           >
-            <span className={`w-1.5 h-1.5 rounded-full ${categoryStyle.dot}`} />
+            <span className={`w-1.5 h-1.5 rounded-full ${entry.categoryDotClass}`} />
             {entry.categoryLabel}
           </span>
         </td>
@@ -280,6 +244,130 @@ export function AuditLogTableRow({
                   </div>
                 </div>
               </div>
+
+              {entry.tariffDiffs && entry.tariffDiffs.length > 0 && (
+                <div className="rounded-xl bg-[#EFF5FF]/55 border border-[#DCE8FE] p-3.5 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#165DF5] flex items-center gap-1.5">
+                      <MaterialIcon name="payments" className="text-[15px]" />
+                      Tariff &amp; GST Revision Diff (Before → After)
+                    </span>
+                    {entry.revisionReason && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#DCE8FE] text-[#0F172A] text-[11px] font-semibold">
+                        Order / Reason: {entry.revisionReason}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 tabular-nums">
+                    {entry.tariffDiffs.map((diff) => (
+                      <div
+                        key={`${entry.id}-diff-${diff.bookingType}`}
+                        className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5 flex flex-col gap-1 text-[12px]"
+                      >
+                        <span className="font-mono text-[10.5px] font-bold text-slate-500">
+                          {diff.bookingType.replace(/_/g, ' ')}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+                          <span>
+                            Public:{' '}
+                            <span className="text-slate-400 line-through">
+                              {diff.oldPublicBaseFee !== null ? `₹${diff.oldPublicBaseFee}` : '—'}
+                            </span>{' '}
+                            →{' '}
+                            <strong className="text-[#0F172A]">
+                              {diff.newPublicBaseFee !== null ? `₹${diff.newPublicBaseFee}` : '—'}
+                            </strong>
+                          </span>
+                          <span>
+                            Govt:{' '}
+                            <span className="text-slate-400 line-through">
+                              {diff.oldGovtRate !== null ? `₹${diff.oldGovtRate}` : '—'}
+                            </span>{' '}
+                            →{' '}
+                            <strong className="text-[#165DF5]">
+                              {diff.newGovtRate !== null ? `₹${diff.newGovtRate}` : '—'}
+                            </strong>
+                          </span>
+                          <span>
+                            GST:{' '}
+                            <span className="text-slate-400 line-through">
+                              {diff.oldGstPercent !== null ? `${diff.oldGstPercent}%` : '—'}
+                            </span>{' '}
+                            →{' '}
+                            <strong className="text-emerald-700">
+                              {diff.newGstPercent !== null ? `${diff.newGstPercent}%` : '—'}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {entry.slotPricingDiffs && entry.slotPricingDiffs.length > 0 && (
+                <div className="rounded-xl bg-[#EFF5FF]/55 border border-[#DCE8FE] p-3.5 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#165DF5] flex items-center gap-1.5">
+                      <MaterialIcon name="sell" className="text-[15px]" />
+                      Slot Pricing Diff (Before → After) · {entry.slotPricingDiffs.length}{' '}
+                      {entry.slotPricingDiffs.length === 1 ? 'Slot' : 'Slots'}
+                    </span>
+                    {entry.revisionReason && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#DCE8FE] text-[#0F172A] text-[11px] font-semibold">
+                        Order / Reason: {entry.revisionReason}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 tabular-nums">
+                    {entry.slotPricingDiffs.slice(0, 8).map((diff) => (
+                      <div
+                        key={`${entry.id}-slotdiff-${diff.slotId}`}
+                        className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5 flex flex-col gap-1 text-[12px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-bold text-[#0F172A]">
+                            {diff.windowLabel}
+                          </span>
+                          <span className="text-[10.5px] font-semibold text-[#165DF5]">
+                            {diff.oldTierLabel || 'Base'} → {diff.newTierLabel || 'Base Tariff'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+                          <span>
+                            Public:{' '}
+                            <span className="text-slate-400 line-through">
+                              ₹{diff.oldPublicRate}
+                            </span>{' '}
+                            →{' '}
+                            <strong className="text-[#0F172A]">₹{diff.newPublicRate}</strong>
+                          </span>
+                          <span>
+                            Govt:{' '}
+                            <span className="text-slate-400 line-through">
+                              ₹{diff.oldGovtRate}
+                            </span>{' '}
+                            →{' '}
+                            <strong className="text-[#165DF5]">₹{diff.newGovtRate}</strong>
+                          </span>
+                          {diff.newHalfPublicRate !== null && (
+                            <span className="text-[11px] text-slate-500">
+                              Half: ₹{diff.oldHalfPublicRate ?? '—'}→₹{diff.newHalfPublicRate} / ₹
+                              {diff.oldHalfGovtRate ?? '—'}→₹{diff.newHalfGovtRate ?? '—'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {entry.slotPricingDiffs.length > 8 && (
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      +{entry.slotPricingDiffs.length - 8} more slot window(s) updated in this bulk
+                      revision
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </td>
         </tr>

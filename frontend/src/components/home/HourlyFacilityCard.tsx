@@ -16,16 +16,10 @@ const fallbackGradients: Record<HomeHourlyFacilityId, string> = {
   'badminton-court': 'from-[#1D6A52] via-[#1E4F69] to-[#17304A]',
 };
 
-const venuePillLabels: Record<HomeHourlyFacilityId, { en: string; ml: string }> = {
-  'football-ground': { en: 'Natural Grass', ml: 'നാച്ചുറൽ ഗ്രാസ്' },
-  'police-turf': { en: '7s / Dual 5s Turf', ml: '7s / ഡ്യുവൽ 5s ടർഫ്' },
-  'badminton-court': { en: 'Indoor Arena', ml: 'ഇൻഡോർ അരീന' },
-};
-
-const venueTitleMl: Record<HomeHourlyFacilityId, string> = {
-  'football-ground': 'പോലീസ് പരേഡ് ഗ്രൗണ്ട്',
-  'police-turf': 'പോലീസ് ടർഫ്',
-  'badminton-court': 'ഇൻഡോർ ബാഡ്മിന്റൺ കോർട്ട്',
+const venuePillLabels: Record<HomeHourlyFacilityId, string> = {
+  'football-ground': 'Natural Grass',
+  'police-turf': '7s / Dual 5s Turf',
+  'badminton-court': 'Indoor Arena',
 };
 
 /**
@@ -37,7 +31,7 @@ export function HourlyFacilityCard({
   animationDelayMs = 200,
 }: HourlyFacilityCardProps) {
   const [imgError, setImgError] = useState(false);
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
   const isMaintenance = facility.operationalStatus === 'MAINTENANCE';
   const isClosed = facility.operationalStatus === 'CLOSED';
 
@@ -69,15 +63,15 @@ export function HourlyFacilityCard({
           </div>
           {isMaintenance ? (
             <span className="inline-flex px-2.5 py-1 rounded-full bg-amber-50/95 border border-amber-200 text-[11px] font-bold text-amber-800 shadow-sm">
-              {t('Under Maintenance', 'അറ്റകുറ്റപ്പണിയിൽ')}
+              {t('Under Maintenance')}
             </span>
           ) : isClosed ? (
             <span className="inline-flex px-2.5 py-1 rounded-full bg-rose-50/95 border border-rose-200 text-[11px] font-bold text-rose-700 shadow-sm">
-              {t('Closed', 'അടച്ചിരിക്കുന്നു')}
+              {t('Closed')}
             </span>
           ) : (
             <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-white/85 backdrop-blur-md border border-white/90 text-[11.5px] font-semibold text-[#111418] tracking-[-0.01em] shadow-sm">
-              {lang === 'ML' ? venuePillLabels[facility.id].ml : venuePillLabels[facility.id].en}
+              {venuePillLabels[facility.id]}
             </span>
           )}
         </div>
@@ -100,13 +94,13 @@ export function HourlyFacilityCard({
       >
         <div className="min-w-0">
           <h3 className="font-display text-[15.5px] md:text-[18.5px] font-bold text-[#111418] tracking-[-0.02em] leading-tight truncate">
-            {t(facility.title, venueTitleMl[facility.id])}
+            {facility.title}
           </h3>
           <p className="text-[12px] md:text-[13.5px] font-medium text-[#4B5563] mt-0.5 truncate tabular-nums">
             {isMaintenance
-              ? t('Bookings paused for maintenance', 'അറ്റകുറ്റപ്പണിക്കായി നിർത്തിവച്ചു')
+              ? t('Bookings paused for maintenance')
               : isClosed
-                ? t('Temporarily closed', 'താൽക്കാലികമായി അടച്ചു')
+                ? t('Temporarily closed')
                 : facility.subtitle}
           </p>
         </div>
@@ -125,7 +119,7 @@ export function HourlyFacilityCard({
                 ))}
               </div>
               <span className="text-[10px] font-medium text-[#6B7280] mt-1 tracking-[0.02em]">
-                {t('Peak hours', 'തിരക്കുള്ള സമയം')}
+                {t('Peak hours')}
               </span>
             </div>
 

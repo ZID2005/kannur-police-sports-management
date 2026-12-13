@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ApiError,
   adminApi,
+  type ApiAdminFacility,
   type ApiAdminPaymentsSummary,
   type ApiSettlementReceipt,
   type BackendPaymentReferenceType,
@@ -16,6 +17,7 @@ import type {
   PaymentUserCategoryFilterId,
 } from '@/types/adminOps';
 import { useAuth } from '@/context/AuthContext';
+import { useFeatures } from '@/context/FeaturesContext';
 import {
   currentStaff,
   paymentOfficeDefaultFormValues,
@@ -24,14 +26,18 @@ import {
   paymentSummaryCards,
 } from '@/data/mockData';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { AdminToast, type AdminToastTone } from '@/components/admin/AdminToast';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PaginationControls } from '@/components/ui/Pagination';
 import { PaymentSummaryCard } from '@/components/admin/payments/PaymentSummaryCard';
 import { PaymentTransactionRowItem } from '@/components/admin/payments/PaymentTransactionRowItem';
 import { OfficePaymentFormCard } from '@/components/admin/payments/OfficePaymentFormCard';
 import { mapApiPaymentToRow } from '@/utils/adminMappers';
+import { formatIstDateTime, getIstFileDateStamp } from '@/utils/istDate';
 
 interface ToastMessage {
-  tone: 'success' | 'error';
+  tone: AdminToastTone;
   title: string;
   subtitle: string;
 }
@@ -64,14 +70,25 @@ function formatInr(val?: string | number | null): string {
 
 function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  const raw = String(value);
+  let str = raw;
+  // Neutralize spreadsheet formula injection while preserving plain numbers
+  if (typeof value !== 'number' && !/^\d+(\.\d+)?$/.test(raw.trim())) {
+    const trimmed = raw.trimStart();
+    if (/^[=+\-@\t\r]/.test(raw) || /^[=+\-@\t\r]/.test(trimmed)) {
+      str = `'${raw}`;
+    }
+  }
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
-function exportFilteredRowsToCsv(rows: PaymentTransactionRow[]): void {
+function exportFilteredRowsToCsv(
+  rows: PaymentTransactionRow[],
+  bookingRefundsEnabled: boolean
+): void {
   const headers = [
     'Receipt No',
     'Booking / Pass Ref',
@@ -83,12 +100,18 @@ function exportFilteredRowsToCsv(rows: PaymentTransactionRow[]): void {
     'Facility',
     'Purpose',
     'Payment Mode',
+    'Gateway Provider',
+    'Gateway Payment ID',
+    ...(bookingRefundsEnabled
+      ? ['Gateway Refund ID', 'Refund Status', 'Refunded Amount (INR)']
+      : []),
     'Base Fee (INR)',
     'Govt/Police Concession (INR)',
     'Taxable Subtotal (INR)',
     'GST Rate (%)',
     'GST Amount (INR)',
     'Final Total Paid (INR)',
+    'Quoted Total (INR)',
     'Status',
   ];
 
@@ -104,13 +127,25 @@ function exportFilteredRowsToCsv(rows: PaymentTransactionRow[]): void {
       escapeCsvCell(row.facilityName),
       escapeCsvCell(row.facilityPurpose),
       escapeCsvCell(row.paymentModeLabel),
+      escapeCsvCell(row.gatewayProvider ?? ''),
+      escapeCsvCell(row.gatewayPaymentId ?? ''),
+      ...(bookingRefundsEnabled
+        ? [
+            escapeCsvCell(row.gatewayRefundId ?? ''),
+            escapeCsvCell(row.refundStatus ?? 'NONE'),
+            escapeCsvCell(row.refundedAmount ?? ''),
+          ]
+        : []),
       escapeCsvCell(row.baseFee.toFixed(2)),
       escapeCsvCell(row.concessionDiscount.toFixed(2)),
       escapeCsvCell(row.taxableSubtotal.toFixed(2)),
       escapeCsvCell(row.gstRate),
       escapeCsvCell(row.gstAmount.toFixed(2)),
       escapeCsvCell(row.finalTotalPaid.toFixed(2)),
-      escapeCsvCell(row.statusLabel),
+      escapeCsvCell(row.quotedTotal.toFixed(2)),
+      escapeCsvCell(
+        !bookingRefundsEnabled && row.status === 'REFUNDED' ? 'Reversed' : row.statusLabel
+      ),
     ].join(',')
   );
 
@@ -118,7 +153,7 @@ function exportFilteredRowsToCsv(rows: PaymentTransactionRow[]): void {
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const todayStamp = new Date().toISOString().slice(0, 10);
+  const todayStamp = getIstFileDateStamp();
   link.href = url;
   link.download = `kcp-payments-ledger-${todayStamp}.csv`;
   document.body.appendChild(link);
@@ -129,10 +164,12 @@ function exportFilteredRowsToCsv(rows: PaymentTransactionRow[]): void {
 
 export default function AdminPaymentsPage() {
   const { user } = useAuth();
+  const { bookingRefundsEnabled } = useFeatures();
 
   const [rows, setRows] = useState<PaymentTransactionRow[]>([]);
   const [summary, setSummary] = useState<ApiAdminPaymentsSummary | null>(null);
   const [facilities, setFacilities] = useState<Array<{ code: string; name: string }>>([]);
+  const [adminFacilities, setAdminFacilities] = useState<ApiAdminFacility[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -153,11 +190,8 @@ export default function AdminPaymentsPage() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const showToast = useCallback(
-    (title: string, subtitle: string, tone: 'success' | 'error' = 'success') => {
+    (title: string, subtitle: string, tone: AdminToastTone = 'success') => {
       setToast({ tone, title, subtitle });
-      window.setTimeout(() => {
-        setToast((prev) => (prev?.title === title ? null : prev));
-      }, 4000);
     },
     []
   );
@@ -167,18 +201,26 @@ export default function AdminPaymentsPage() {
       if (manualRefresh) setRefreshing(true);
       else setLoading(true);
       try {
-        const res = await adminApi.listPayments({
-          from_date: fromDate || undefined,
-          to_date: toDate || undefined,
-          facility_code: selectedFacilityCode !== 'ALL' ? selectedFacilityCode : undefined,
-          status: selectedStatus !== 'ALL' ? selectedStatus : undefined,
-          user_category: selectedUserCategory !== 'ALL' ? selectedUserCategory : undefined,
-          search: searchQuery.trim() || undefined,
-        });
+        const [res, facRes] = await Promise.all([
+          adminApi.listPayments({
+            from_date: fromDate || undefined,
+            to_date: toDate || undefined,
+            facility_code: selectedFacilityCode !== 'ALL' ? selectedFacilityCode : undefined,
+            status: selectedStatus !== 'ALL' ? selectedStatus : undefined,
+            user_category: selectedUserCategory !== 'ALL' ? selectedUserCategory : undefined,
+            search: searchQuery.trim() || undefined,
+          }),
+          adminApi.listFacilities().catch(() => null),
+        ]);
 
         setSummary(res.summary);
+        if (facRes && Array.isArray(facRes.facilities) && facRes.facilities.length > 0) {
+          setAdminFacilities(facRes.facilities);
+        }
         if (Array.isArray(res.facilities) && res.facilities.length > 0) {
           setFacilities(res.facilities);
+        } else if (facRes && facRes.facilities.length > 0) {
+          setFacilities(facRes.facilities.map((f) => ({ code: f.code, name: f.name })));
         }
         setRows(res.payments.map(mapApiPaymentToRow));
       } catch (error) {
@@ -210,6 +252,26 @@ export default function AdminPaymentsPage() {
   const summaryCards = useMemo<PaymentSummaryCardData[]>(() => {
     if (!summary) return paymentSummaryCards;
 
+    const settledRates = Array.from(
+      new Set(
+        rows
+          .filter((r) => r.status === 'SETTLED')
+          .map((r) => r.gstRate)
+          .filter((rate) => Number.isFinite(rate))
+      )
+    );
+    const uniformGstRate = settledRates.length === 1 ? settledRates[0] : null;
+    const gstBadgeText =
+      uniformGstRate !== null
+        ? `${uniformGstRate}% GST`
+        : settledRates.length > 1
+          ? 'Multi-Slab GST'
+          : 'Live GST Ledger';
+    const gstSplitText =
+      uniformGstRate !== null
+        ? `CGST ${Number((uniformGstRate / 2).toFixed(2))}% + SGST ${Number((uniformGstRate / 2).toFixed(2))}%`
+        : 'CGST + SGST Split';
+
     return [
       {
         ...paymentSummaryCards[0],
@@ -223,8 +285,8 @@ export default function AdminPaymentsPage() {
         ...paymentSummaryCards[1],
         title: 'GST Collected',
         amount: formatInr(summary.gst_collected ?? summary.total_gst_amount),
-        badgeText: '18% GST',
-        footerLeft: 'CGST 9% + SGST 9%',
+        badgeText: gstBadgeText,
+        footerLeft: gstSplitText,
         footerRightText: `On ${formatInr(summary.total_taxable_subtotal)}`,
       },
       {
@@ -244,7 +306,7 @@ export default function AdminPaymentsPage() {
         footerRightText: `Office ${formatInr(summary.office_receipt_revenue)}`,
       },
     ];
-  }, [summary]);
+  }, [summary, rows]);
 
   const officeFacilitySelectOptions = useMemo<OfficeSelectOption[]>(() => {
     if (facilities.length === 0) return paymentOfficeFacilityOptions;
@@ -279,7 +341,7 @@ export default function AdminPaymentsPage() {
       );
       return;
     }
-    exportFilteredRowsToCsv(rows);
+    exportFilteredRowsToCsv(rows, bookingRefundsEnabled);
     showToast(
       'Ledger CSV Exported',
       `Exported ${rows.length} filtered transaction${rows.length === 1 ? '' : 's'} with full GST & concession breakdown.`
@@ -298,11 +360,13 @@ export default function AdminPaymentsPage() {
     const extractedCode = rawRef.split(/\s+/)[0] || rawRef;
     const isUuid = UUID_REGEX.test(extractedCode);
 
+    const isUnifiedBookingCode = /^KCP-\d{4}-\d{6,}$/i.test(extractedCode);
     const isMembership =
-      values.facilityCode === 'SYNTHETIC_TRACK' ||
-      extractedCode.toUpperCase().startsWith('KCP-PUB') ||
-      extractedCode.toUpperCase().startsWith('KCP-GOV') ||
-      extractedCode.toUpperCase().startsWith('KCP-MEM');
+      !isUnifiedBookingCode &&
+      (values.facilityCode === 'SYNTHETIC_TRACK' ||
+        extractedCode.toUpperCase().startsWith('KCP-PUB') ||
+        extractedCode.toUpperCase().startsWith('KCP-GOV') ||
+        extractedCode.toUpperCase().startsWith('KCP-MEM'));
 
     const referenceType: BackendPaymentReferenceType = isMembership
       ? 'MEMBERSHIP'
@@ -523,7 +587,9 @@ export default function AdminPaymentsPage() {
                   Status
                 </span>
                 <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/60 border border-slate-200/80 gap-0.5">
-                  {STATUS_FILTER_OPTIONS.map((st) => {
+                  {STATUS_FILTER_OPTIONS.filter(
+                    (st) => bookingRefundsEnabled || st.id !== 'REFUNDED'
+                  ).map((st) => {
                     const active = selectedStatus === st.id;
                     return (
                       <button
@@ -606,13 +672,15 @@ export default function AdminPaymentsPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
-                  [0, 1, 2, 3].map((idx) => (
-                    <tr key={idx}>
-                      <td colSpan={7} className="py-3.5 px-5">
-                        <div className="h-12 rounded-xl bg-slate-100 animate-pulse" />
-                      </td>
-                    </tr>
-                  ))
+                  <tr>
+                    <td colSpan={7}>
+                      <PageLoader
+                        compact
+                        kind="wave"
+                        caption="Loading financial ledger & payments..."
+                      />
+                    </td>
+                  </tr>
                 ) : paginatedRows.length > 0 ? (
                   paginatedRows.map((row, idx) => (
                     <PaymentTransactionRowItem
@@ -647,50 +715,14 @@ export default function AdminPaymentsPage() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
-            <span className="text-[12.5px] text-slate-500 tabular-nums">
-              Showing{' '}
-              <strong className="text-[#0F172A] font-semibold">
-                {rows.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–
-                {Math.min(safePage * PAGE_SIZE, rows.length)}
-              </strong>{' '}
-              of <strong className="text-[#0F172A] font-semibold">{rows.length}</strong> filtered
-              entries
-            </span>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setActivePage((p) => Math.max(1, p - 1))}
-                className="h-8 px-3 rounded-lg bg-white border border-slate-200/90 text-slate-700 text-[12.5px] font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                Previous
-              </button>
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((page) => (
-                <button
-                  key={page}
-                  type="button"
-                  onClick={() => setActivePage(page)}
-                  className={
-                    safePage === page
-                      ? 'w-8 h-8 rounded-lg bg-[#165DF5] text-white text-[12.5px] font-bold shadow-xs tabular-nums'
-                      : 'w-8 h-8 rounded-lg bg-white border border-slate-200/90 text-slate-600 hover:bg-slate-50 text-[12.5px] font-semibold tabular-nums transition-colors'
-                  }
-                >
-                  {page}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setActivePage((p) => Math.min(totalPages, p + 1))}
-                className="h-8 px-3 rounded-lg bg-white border border-slate-200/90 text-slate-700 text-[12.5px] font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          <PaginationControls
+            currentPage={safePage}
+            totalPages={totalPages}
+            totalItems={rows.length}
+            pageSize={PAGE_SIZE}
+            itemLabel="filtered entries"
+            onPageChange={setActivePage}
+          />
         </section>
 
         {/* 4. Record Office Treasury Receipt Desk */}
@@ -698,9 +730,10 @@ export default function AdminPaymentsPage() {
           defaultValues={{
             ...paymentOfficeDefaultFormValues,
             facilityCode: officeFacilitySelectOptions[0]?.value ?? 'POLICE_TURF',
-            entryTimestamp: new Date().toLocaleString('en-IN'),
+            entryTimestamp: formatIstDateTime(new Date()),
           }}
           facilityOptions={officeFacilitySelectOptions}
+          adminFacilities={adminFacilities}
           modeOptions={paymentOfficeModeOptions}
           officerName={user?.full_name ?? currentStaff.name}
           officerUsername={user?.username ?? 'insp_rajeev'}
@@ -709,30 +742,11 @@ export default function AdminPaymentsPage() {
           onDismissReceipt={() => setLastRecordedReceipt(null)}
         />
 
-        {/* Executive Toast Notification */}
-        <div
-          role="status"
-          className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 pointer-events-none flex items-center gap-3 px-4 py-3.5 rounded-2xl shadow-2xl border max-w-md ${
-            toast?.tone === 'error'
-              ? 'bg-rose-600 border-rose-500 text-white'
-              : 'bg-[#0F172A] border-slate-700/80 text-white'
-          } ${toast ? 'translate-y-0 opacity-100' : 'translate-y-20 opacity-0'}`}
-        >
-          <MaterialIcon
-            name={toast?.tone === 'error' ? 'error' : 'verified'}
-            className={`text-[21px] shrink-0 ${
-              toast?.tone === 'error' ? 'text-white' : 'text-emerald-400'
-            }`}
-          />
-          <div className="flex flex-col">
-            <span className="font-display text-[13.5px] font-bold text-white leading-snug">
-              {toast?.title ?? ''}
-            </span>
-            <span className="text-[12px] text-slate-300 leading-snug">
-              {toast?.subtitle ?? ''}
-            </span>
-          </div>
-        </div>
+        <AdminToast
+          message={toast ? `${toast.title}: ${toast.subtitle}` : null}
+          tone={toast?.tone}
+          onDismiss={() => setToast(null)}
+        />
       </div>
     </div>
   );

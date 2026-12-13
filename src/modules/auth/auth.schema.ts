@@ -1,5 +1,7 @@
 import { Gender } from '@prisma/client';
 import { z } from 'zod';
+import { isValidMemberPhotoDataUrl } from '../../utils/idCardQr';
+import { isStrongPassword, STRONG_PASSWORD_POLICY_MESSAGE } from '../../utils/password';
 
 const optionalTrimmedString = (maxLen: number) =>
   z
@@ -44,6 +46,14 @@ const optionalGender = z
   )
   .optional();
 
+export const PEN_NUMBER_REGEX = /^\d{6}$/;
+
+export const strongPasswordSchema = z
+  .string()
+  .min(8, STRONG_PASSWORD_POLICY_MESSAGE)
+  .max(128, 'Password cannot exceed 128 characters')
+  .refine(isStrongPassword, STRONG_PASSWORD_POLICY_MESSAGE);
+
 export const memberOnboardingFieldsSchema = {
   gender: optionalGender,
   date_of_birth: optionalDateOfBirth,
@@ -62,21 +72,21 @@ export const memberOnboardingFieldsSchema = {
 
 export const registerSchema = z
   .object({
-    username: z
-      .string()
-      .trim()
-      .min(3, 'Username must be at least 3 characters')
-      .max(64, 'Username cannot exceed 64 characters')
-      .regex(
-        /^[a-zA-Z0-9_.-]+$/,
-        'Username may only contain letters, numbers, underscores, dots, and hyphens'
-      )
-      .transform((val) => val.toLowerCase())
-      .optional(),
-    password: z
-      .string()
-      .min(8, 'Password must be at least 8 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+    username: z.preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z
+        .string()
+        .trim()
+        .min(3, 'Username must be at least 3 characters')
+        .max(64, 'Username cannot exceed 64 characters')
+        .regex(
+          /^[a-zA-Z0-9_.-]+$/,
+          'Username may only contain letters, numbers, underscores, dots, and hyphens'
+        )
+        .transform((val) => val.toLowerCase())
+        .optional()
+    ),
+    password: strongPasswordSchema,
     full_name: z
       .string()
       .trim()
@@ -85,8 +95,8 @@ export const registerSchema = z
     email: z
       .string()
       .trim()
-      .email('Invalid email format')
-      .max(150)
+      .email('Please provide a valid email address')
+      .max(150, 'Email cannot exceed 150 characters')
       .transform((val) => val.toLowerCase())
       .optional()
       .nullable(),
@@ -97,11 +107,70 @@ export const registerSchema = z
             "Self-registration is restricted to 'PUBLIC' or 'GOVT_PERSONNEL' roles only. Officer accounts must be provisioned by STAFF_ADMIN.",
         }),
       })
-      .default('PUBLIC'),
+      .optional(),
+    userCategory: z
+      .enum(['PUBLIC', 'GOVT_PERSONNEL'], {
+        errorMap: () => ({
+          message:
+            "Account category must be 'PUBLIC' or 'GOVT_PERSONNEL'.",
+        }),
+      })
+      .optional(),
+    penNumber: z.preprocess(
+      (val) => (typeof val === 'string' ? val.trim() : val),
+      z.string().max(16, 'PEN Number must be a 6-digit number.').optional().nullable()
+    ),
+    govtDepartment: optionalTrimmedString(200),
     profile_photo_url: z.string().trim().url('Invalid profile photo URL').optional().nullable(),
     ...memberOnboardingFieldsSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const resolvedRole = data.role ?? data.userCategory ?? 'PUBLIC';
+    if (resolvedRole === 'GOVT_PERSONNEL') {
+      const pen = typeof data.penNumber === 'string' ? data.penNumber.trim() : '';
+      if (!PEN_NUMBER_REGEX.test(pen)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['penNumber'],
+          message:
+            'A valid 6-digit Kerala Govt PEN Number is required for Govt / Police accounts.',
+        });
+      }
+    }
+  })
+  .transform((data) => {
+    const resolvedRole = data.role ?? data.userCategory ?? 'PUBLIC';
+    return {
+      ...data,
+      role: resolvedRole,
+      penNumber:
+        resolvedRole === 'GOVT_PERSONNEL' && typeof data.penNumber === 'string'
+          ? data.penNumber.trim()
+          : null,
+      govtDepartment:
+        resolvedRole === 'GOVT_PERSONNEL' ? (data.govtDepartment ?? null) : null,
+    };
+  });
+
+const optionalPhotoDataUrl = z
+  .preprocess(
+    (val) => (typeof val === 'string' && val.trim() === '' ? null : val),
+    z
+      .string()
+      .transform((val) => val.replace(/\s+/g, ''))
+      .superRefine((val, ctx) => {
+        const result = isValidMemberPhotoDataUrl(val);
+        if (!result.valid) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: result.reason || 'Invalid member photo data URL.',
+          });
+        }
+      })
+      .nullable()
+  )
+  .optional();
 
 export const updateProfileSchema = z
   .object({
@@ -113,31 +182,94 @@ export const updateProfileSchema = z
       .optional(),
     email: z
       .preprocess(
-        (val) => (val === '' ? null : val),
+        (val) => (typeof val === 'string' && val.trim() === '' ? null : val),
         z
           .string()
           .trim()
-          .email('Invalid email format')
-          .max(150)
+          .email('Please provide a valid email address')
+          .max(150, 'Email cannot exceed 150 characters')
           .transform((val) => val.toLowerCase())
           .nullable()
       )
       .optional(),
+    photo_data_url: optionalPhotoDataUrl,
     ...memberOnboardingFieldsSchema,
   })
   .strict();
 
 export const loginSchema = z
   .object({
+    identifier: z
+      .string()
+      .trim()
+      .min(1, 'Email or username is required')
+      .transform((val) => val.toLowerCase())
+      .optional(),
     username: z
       .string()
       .trim()
-      .min(1, 'Username is required')
-      .transform((val) => val.toLowerCase()),
+      .min(1, 'Email or username is required')
+      .transform((val) => val.toLowerCase())
+      .optional(),
+    email: z
+      .string()
+      .trim()
+      .min(1, 'Email or username is required')
+      .transform((val) => val.toLowerCase())
+      .optional(),
     password: z.string().min(1, 'Password is required'),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.identifier && !data.username && !data.email) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['identifier'],
+        message: 'Email or username is required',
+      });
+    }
+  })
+  .transform((data) => {
+    const resolved = (data.identifier ?? data.username ?? data.email) as string;
+    return {
+      identifier: resolved,
+      username: resolved,
+      password: data.password,
+    };
+  });
+
+export const changePasswordSchema = z
+  .object({
+    current_password: z.string().min(1, 'Current password is required'),
+    new_password: strongPasswordSchema,
+  })
+  .strict();
+
+export const forgotPasswordSchema = z
+  .object({
+    email: z
+      .string({ required_error: 'Email address is required.' })
+      .trim()
+      .email('Please provide a valid email address.')
+      .max(150)
+      .transform((val) => val.toLowerCase()),
+  })
+  .strict();
+
+export const resetPasswordSchema = z
+  .object({
+    token: z
+      .string({ required_error: 'Reset token is required.' })
+      .trim()
+      .min(16, 'Password reset token is invalid or missing.')
+      .max(256, 'Password reset token is invalid.'),
+    new_password: strongPasswordSchema,
   })
   .strict();
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;

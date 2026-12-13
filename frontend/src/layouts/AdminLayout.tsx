@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -7,19 +7,21 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Globe,
   History,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
+  QrCode,
   ShieldCheck,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { AmbientBackground } from '@/components/ui/AmbientBackground';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PasswordChangeModal } from '@/components/auth/PasswordChangeModal';
 import { BrandMark } from '@/components/ui/BrandMark';
-import { LanguageToggle } from '@/components/ui/LanguageToggle';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { adminNav, currentStaff } from '@/data/mockData';
@@ -30,6 +32,7 @@ const MOBILE_ADMIN_ICONS = {
   '/admin/facilities': Building2,
   '/admin/bookings': CalendarDays,
   '/admin/members': Users,
+  '/admin/verify-pass': QrCode,
   '/admin/payments': Wallet,
   '/admin/audit-log': History,
 } as const;
@@ -62,6 +65,7 @@ function getCompactOfficerName(name?: string | null): string {
  */
 export function AdminLayout() {
   const [accountOpen, setAccountOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [pillRect, setPillRect] = useState<{ left: number; width: number; ready: boolean }>({
@@ -77,20 +81,9 @@ export function AdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
 
-  const navLabel = useCallback(
-    (label: string) => {
-      if (label === 'Dashboard') return t('Dashboard', 'ഡാഷ്‌ബോർഡ്');
-      if (label === 'Facilities & Slots') return t('Facilities & Slots', 'സൗകര്യങ്ങൾ');
-      if (label === 'Bookings') return t('Bookings', 'ബുക്കിംഗുകൾ');
-      if (label === 'Members') return t('Members', 'അംഗങ്ങൾ');
-      if (label === 'Payments') return t('Payments', 'പേയ്‌മെന്റുകൾ');
-      if (label === 'Audit Log') return t('Audit Log', 'ഓഡിറ്റ് ലോഗ്');
-      return label;
-    },
-    [t]
-  );
+  const navLabel = useCallback((label: string) => label, []);
 
   const activeNavPath =
     adminNav.find(
@@ -114,7 +107,7 @@ export function AdminLayout() {
 
   useLayoutEffect(() => {
     updateActivePill();
-  }, [updateActivePill, lang, scrolled]);
+  }, [updateActivePill, scrolled]);
 
   useEffect(() => {
     const navEl = navRef.current;
@@ -180,11 +173,11 @@ export function AdminLayout() {
   const initials = getInitials(fullName);
   const roleLabel =
     user?.role === 'STAFF_ADMIN'
-      ? t('Sports Admin', 'സ്പോർട്സ് അഡ്മിൻ')
-      : t('Department Staff', 'ഡിപ്പാർട്ട്മെന്റ് സ്റ്റാഫ്');
+      ? t('Sports Admin')
+      : t('Department Staff');
 
   return (
-    <div className="min-h-screen relative flex flex-col bg-[#F6F8FC] font-sans text-[#0F172A] antialiased selection:bg-blue-100 selection:text-blue-900">
+    <div className="kcp-app-shell min-h-screen relative flex flex-col bg-[#F6F8FC] font-sans text-[#0F172A] antialiased selection:bg-blue-100 selection:text-blue-900">
       <div className="print:hidden">
         <AmbientBackground />
       </div>
@@ -202,7 +195,7 @@ export function AdminLayout() {
           <div className="flex items-center shrink-0">
             <BrandMark
               to="/admin/dashboard"
-              subtitle={t('Sports Administration', 'കായിക അഡ്മിനിസ്ട്രേഷൻ')}
+              subtitle={t('Sports Administration')}
             />
           </div>
 
@@ -247,10 +240,8 @@ export function AdminLayout() {
             ))}
           </nav>
 
-          {/* Right: Language Glass Pill + Compact Officer Profile Dropdown (Desktop) */}
-          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
-            <LanguageToggle className="h-10 !px-3.5 !py-0 bg-white/75 border-white/95" />
-
+          {/* Right: Compact Officer Profile Dropdown (Desktop) */}
+          <div className="hidden lg:flex items-center justify-end gap-2 shrink-0">
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
@@ -307,7 +298,7 @@ export function AdminLayout() {
                       </span>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[11px] font-semibold">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                        {t('On Duty', 'സജീവം')}
+                        {t('On Duty')}
                       </span>
                     </div>
                   </div>
@@ -321,7 +312,18 @@ export function AdminLayout() {
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <LayoutDashboard className="w-4 h-4 text-[#1F6FFF]" />
-                        {t('Command Dashboard', 'കമാൻഡ് ഡാഷ്‌ബോർഡ്')}
+                        {t('Command Dashboard')}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                    </Link>
+
+                    <Link
+                      to="/admin/dashboard?tab=approvals"
+                      className="flex items-center justify-between px-2.5 py-2 rounded-xl text-[13.5px] font-medium text-[#111418] hover:bg-black/[0.04] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <ShieldCheck className="w-4 h-4 text-[#1F6FFF]" />
+                        {t('Officer Approvals')}
                       </span>
                       <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                     </Link>
@@ -332,7 +334,7 @@ export function AdminLayout() {
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <History className="w-4 h-4 text-[#1F6FFF]" />
-                        {t('Audit & Activity Log', 'ഓഡിറ്റ് ലോഗ്')}
+                        {t('Audit & Activity Log')}
                       </span>
                       <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                     </Link>
@@ -343,10 +345,25 @@ export function AdminLayout() {
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <ExternalLink className="w-4 h-4 text-[#1F6FFF]" />
-                        {t('Public Member Portal', 'പൊതു പോർട്ടൽ')}
+                        {t('Public Member Portal')}
                       </span>
                       <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                     </Link>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        setChangePasswordOpen(true);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[13.5px] font-medium text-[#111418] hover:bg-black/[0.04] transition-colors text-left"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <KeyRound className="w-4 h-4 text-[#1F6FFF]" />
+                        {t('Change Password')}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                    </button>
                   </div>
 
                   <div className="h-px bg-black/[0.06] my-1" />
@@ -358,7 +375,7 @@ export function AdminLayout() {
                       className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13.5px] font-semibold text-[#E5484D] hover:bg-red-500/[0.07] transition-colors"
                     >
                       <LogOut className="w-4 h-4" />
-                      <span>{t('Sign out', 'ലോഗ് ഔട്ട്')}</span>
+                      <span>{t('Sign out')}</span>
                     </button>
                   </div>
                 </div>
@@ -407,7 +424,7 @@ export function AdminLayout() {
             <div className="flex items-center justify-between pb-3">
               <BrandMark
                 to="/admin/dashboard"
-                subtitle={t('Sports Administration', 'കായിക അഡ്മിനിസ്ട്രേഷൻ')}
+                subtitle={t('Sports Administration')}
               />
               <button
                 type="button"
@@ -453,13 +470,16 @@ export function AdminLayout() {
 
               <div className="my-1.5 border-t border-black/[0.07]" />
 
-              <div className="h-12 px-3.5 rounded-2xl flex items-center justify-between font-medium text-[15px]">
-                <div className="flex items-center gap-3 text-[#191C20]">
-                  <Globe className="w-5 h-5" strokeWidth={1.8} />
-                  <span>{t('Portal Language', 'പോർട്ടൽ ഭാഷ')}</span>
-                </div>
-                <LanguageToggle variant="segmented" className="!h-8" />
-              </div>
+              <Link
+                to="/admin/dashboard?tab=approvals"
+                className="h-11 px-3.5 rounded-2xl text-[#4B5563] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[14.5px] transition"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <ShieldCheck className="w-4 h-4 text-[#1F6FFF]" />
+                  <span>{t('Officer Approvals')}</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+              </Link>
 
               <Link
                 to="/"
@@ -467,10 +487,25 @@ export function AdminLayout() {
               >
                 <span className="inline-flex items-center gap-3">
                   <ExternalLink className="w-4 h-4 text-[#1F6FFF]" />
-                  <span>{t('Public Member Portal', 'പൊതു പോർട്ടൽ')}</span>
+                  <span>{t('Public Member Portal')}</span>
                 </span>
                 <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
               </Link>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setChangePasswordOpen(true);
+                }}
+                className="h-11 px-3.5 rounded-2xl text-[#4B5563] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[14.5px] transition text-left"
+              >
+                <span className="inline-flex items-center gap-3">
+                  <KeyRound className="w-4 h-4 text-[#1F6FFF]" />
+                  <span>{t('Change Password')}</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+              </button>
 
               <div className="my-1.5 border-t border-black/[0.07]" />
 
@@ -489,7 +524,7 @@ export function AdminLayout() {
                   className="h-10 px-3.5 rounded-xl bg-red-50 text-[#E5484D] hover:bg-red-100/70 inline-flex items-center gap-1.5 font-semibold text-[13.5px] shrink-0 transition"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>{t('Sign out', 'ലോഗ് ഔട്ട്')}</span>
+                  <span>{t('Sign out')}</span>
                 </button>
               </div>
             </nav>
@@ -498,8 +533,25 @@ export function AdminLayout() {
       )}
 
       <main className="relative z-10 flex-1 flex flex-col">
-        <Outlet />
+        <Suspense
+          fallback={
+            <PageLoader
+              kind="wave"
+              caption={t('Loading Kannur City Police Admin Console...')}
+            />
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
+
+      <PasswordChangeModal
+        open={changePasswordOpen && !user?.must_change_password}
+        mandatory={false}
+        onClose={() => setChangePasswordOpen(false)}
+      />
+
+      <PasswordChangeModal open={Boolean(user?.must_change_password)} mandatory />
     </div>
   );
 }

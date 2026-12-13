@@ -1,8 +1,14 @@
 import type {
   ApiPaymentPricingBreakdown,
+  AvailabilityDayStatus,
+  BackendBookingActivityMode,
+  BackendBookingLockMode,
   BackendCourtPartition,
+  BackendGstMode,
   BackendPaymentMode,
+  BackendRefundStatus,
   BackendSlotBookingStatus,
+  BackendUserRole,
   FacilityOperationalStatus,
   PublicSlotOperationalStatus,
 } from '@/api/client';
@@ -36,17 +42,32 @@ export interface BookingVenue {
   policyBadge: string;
   operatingHoursText: string;
   dailyUserHourCap: number;
+  slotDurationMins: number;
   isPartitionable: boolean;
+  gstMode: BackendGstMode;
+  bookingLockMode: BackendBookingLockMode;
+  slotCapacity: number;
   courtOptions: BookingCourtOption[];
+  athleticMeetPublicRate?: number;
+  athleticMeetGovtRate?: number;
+  admissionFeePublicRate?: number;
+  admissionFeeGovtRate?: number;
+  tournamentPublicRate?: number;
+  tournamentGovtRate?: number;
 }
 
 export interface BookingDateOption {
   id: string;
   dayShort: string;
   dateNum: string;
+  monthShort?: string;
   fullDateLabel: string;
   ticketDateLabel: string;
   slotsCountLabel: string;
+  openSlots?: number;
+  totalSlots?: number;
+  availabilityStatus?: AvailabilityDayStatus;
+  isToday?: boolean;
   isPast?: boolean;
 }
 
@@ -57,12 +78,38 @@ export interface BookingTimeSlot {
   session: 'morning' | 'evening';
   timeLabel: string;
   summaryTimeLabel: string;
-  status: 'available' | 'booked' | 'blocked_maintenance' | 'reserved_department' | 'facility_unavailable';
+  status:
+    | 'available'
+    | 'booked'
+    | 'held'
+    | 'past'
+    | 'blocked_maintenance'
+    | 'reserved_department'
+    | 'facility_unavailable';
+  isPast?: boolean;
   operationalStatus: PublicSlotOperationalStatus;
   operationalLabel: string | null;
   operationalReason: string | null;
   sessionTag: string;
   durationLabel: string;
+  pricingTierLabel: string | null;
+  isCustomSlotPrice: boolean;
+  hourlyRate: number;
+  standardHourlyRate: number;
+  concessionDiscount: number;
+  concessionPercent: number;
+  gstRate: number;
+  gstMode: BackendGstMode;
+  bookingLockMode: BackendBookingLockMode;
+  maxCapacity: number;
+  bookedCount: number;
+  remainingCapacity: number;
+  restrictedToRole?: BackendUserRole | null;
+  minBatchMembers?: number | null;
+  isWeeklyBlock: boolean;
+  weeklyBlockLabel: string | null;
+  isWeekendRateApplied: boolean;
+  dayType: 'WEEKDAY' | 'WEEKEND';
 }
 
 export interface BookingRegistrant {
@@ -102,13 +149,27 @@ export interface BookingReceiptData {
   facilityCode?: string;
   courtPartition: BackendCourtPartition;
   courtModeLabel: string;
+  activityMode?: BackendBookingActivityMode;
   dateLabel: string;
   timeSlotLabel: string;
+  bookingDateIso?: string;
+  startTime?: string;
+  endTime?: string;
+  durationHours?: number;
   sessionNote?: string;
+  pricingTierLabel?: string | null;
+  gstMode?: BackendGstMode;
   memberName: string;
   memberUsername?: string;
   userCategory: 'PUBLIC' | 'GOVT_PERSONNEL';
   paymentMode?: BackendPaymentMode | null;
   paidAt?: string | null;
+  gatewayProvider?: string | null;
+  gatewayPaymentId?: string | null;
+  gatewayOrderId?: string | null;
+  gatewayRefundId?: string | null;
+  refundedAmount?: string | null;
+  refundStatus?: BackendRefundStatus | null;
+  refundedAt?: string | null;
   pricingBreakdown: ApiPaymentPricingBreakdown;
 }

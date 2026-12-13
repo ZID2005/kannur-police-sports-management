@@ -1,9 +1,11 @@
 import type {
+  ApiAdminMemberDirectoryItem,
   ApiAuditLog,
   ApiMembership,
   ApiPaymentRecord,
   BackendAuditEntityType,
   BackendPaymentStatus,
+  BackendRenewalStatus,
 } from '@/api/client';
 import {
   adminApplicantPortraitUrl,
@@ -14,7 +16,13 @@ import type {
   AdminMembershipStatus,
 } from '@/types/adminMemberships';
 import type { PaymentTransactionRow } from '@/types/adminOps';
-import type { AuditLogEntry, AuditMetadataBadge } from '@/types/adminAudit';
+import type {
+  AuditLogEntry,
+  AuditMetadataBadge,
+  AuditSlotPricingDiffItem,
+  AuditTariffDiffItem,
+} from '@/types/adminAudit';
+import { formatIstDate, formatIstTime, getTodayIstIso } from '@/utils/istDate';
 
 function getInitials(name?: string | null): string {
   const parts = (name ?? 'KC').trim().split(/\s+/).filter(Boolean);
@@ -58,16 +66,27 @@ export function mapApiMembershipToApplication(
   const remaining = capacityStats?.remaining_slots ?? Math.max(0, capTotal - activeCount);
   const capPct = Math.min(100, Math.round((activeCount / Math.max(1, capTotal)) * 100));
 
-  const monthlyRate = isGovt ? 250 : 500;
-  const baseAmt = m.calculated_tariff
-    ? Number(m.calculated_tariff.base_amount)
-    : monthlyRate * m.duration_months;
-  const gstAmt = m.calculated_tariff
-    ? Number(m.calculated_tariff.gst_amount)
-    : Math.round(baseAmt * 0.18 * 100) / 100;
-  const totalAmt = m.calculated_tariff
-    ? Number(m.calculated_tariff.total_amount)
-    : Math.round((baseAmt + gstAmt) * 100) / 100;
+  const baseAmt = m.pricing_breakdown
+    ? Number(m.pricing_breakdown.taxable_subtotal)
+    : m.calculated_tariff
+      ? Number(m.calculated_tariff.base_amount)
+      : 0;
+  const gstRate = m.pricing_breakdown
+    ? Number(m.pricing_breakdown.gst_rate)
+    : m.calculated_tariff
+      ? Number(m.calculated_tariff.gst_percent)
+      : 0;
+  const gstAmt = m.pricing_breakdown
+    ? Number(m.pricing_breakdown.gst_amount)
+    : m.calculated_tariff
+      ? Number(m.calculated_tariff.gst_amount)
+      : Math.round(baseAmt * (gstRate / 100) * 100) / 100;
+  const totalAmt = m.pricing_breakdown
+    ? Number(m.pricing_breakdown.final_total_paid)
+    : m.calculated_tariff
+      ? Number(m.calculated_tariff.total_amount)
+      : Math.round((baseAmt + gstAmt) * 100) / 100;
+  const concessionPct = m.pricing_breakdown?.concession_percent ?? 0;
 
   const feeFormatted = `₹${totalAmt.toLocaleString('en-IN', {
     minimumFractionDigits: 2,
@@ -134,7 +153,12 @@ export function mapApiMembershipToApplication(
     organizationLabel: isGovt ? 'Govt / Police Concession' : 'General Public',
     organizationHighlight: isGovt,
     category: isGovt ? 'POLICE_GOVT' : 'PUBLIC',
-    facilityPlanLabel: `Synthetic Track (${m.duration_months} Mo • ${m.session_window})`,
+    facilityPlanLabel:
+      m.facility?.code === 'BADMINTON_COURT'
+        ? 'Monthly Indoor Badminton Batch'
+        : m.duration_months === 6
+          ? `6-Month Synthetic Track Pass (${m.session_window})`
+          : `1-Month Synthetic Track Pass (${m.session_window})`,
     facilityFullTitle: m.facility?.name ?? 'Synthetic 400m Athletic Track',
     facilityLocation: 'Police Parade Grounds, Kannur Headquarters',
     slotAllocationBadge: `${m.session_window} WINDOW`,
@@ -162,8 +186,10 @@ export function mapApiMembershipToApplication(
       ? 'Government Personnel Concession — '
       : 'Public Citizen Tariff — ',
     concessionHighlightText: isGovt
-      ? '50% Subsidized Monthly Pass'
-      : 'Standard Monthly Rate + 18% GST',
+      ? concessionPct > 0
+        ? `${concessionPct}% Subsidized Monthly Pass`
+        : 'Subsidized Monthly Pass'
+      : `Standard Monthly Rate + ${gstRate}% GST`,
     dobAgeLabel: 'Verified Portal Profile',
     gender: 'Registered Member',
     fatherName: m.user?.email || 'Portal Account',
@@ -228,7 +254,7 @@ export function mapApiMembershipToApplication(
         : 'Application verified against 300-member capacity cap. Approved for fee settlement.'),
     feeAmountFormatted: feeFormatted,
     feeShortFormatted: feeShort,
-    feeTaxBadge: 'Incl. 18% GST',
+    feeTaxBadge: `Incl. ${gstRate}% GST`,
     digitalSignatureTokenId: m.pass_code,
   };
 }
@@ -269,23 +295,17 @@ export function mapApiPaymentToRow(p: ApiPaymentRecord): PaymentTransactionRow {
   const concessionPercent = Number(breakdown?.concession_percent ?? 0);
   const gstRate = Number(breakdown?.gst_rate ?? 18);
   const gstAmount = Number(breakdown?.gst_amount ?? p.gst_amount ?? 0);
-  const finalTotalPaid = Number(breakdown?.final_total_paid ?? p.total_amount ?? 0);
+  const quotedTotal = Number(breakdown?.final_total_paid ?? p.total_amount ?? 0);
+  const isUnsettled = p.status === 'FAILED' || p.status === 'PENDING_RECONCILIATION';
+  const finalTotalPaid = isUnsettled ? 0 : quotedTotal;
 
   const createdDt = new Date(p.created_at);
-  const dateLabel = Number.isNaN(createdDt.getTime())
-    ? p.created_at
-    : createdDt.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-      });
-  const timeLabel = Number.isNaN(createdDt.getTime())
-    ? ''
-    : createdDt.toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
+  const dateLabel = formatIstDate(p.created_at, undefined, p.created_at);
+  const timeLabel = formatIstTime(
+    p.created_at,
+    { hour: '2-digit', minute: '2-digit', hour12: true },
+    ''
+  );
 
   const refDetails = (p.reference_details ?? {}) as Record<string, unknown>;
   let facilityPurpose =
@@ -299,9 +319,20 @@ export function mapApiPaymentToRow(p: ApiPaymentRecord): PaymentTransactionRow {
     facilityPurpose = `Hourly Slot • ${partLabel}`;
   }
 
+  const paymentChannel = p.payment_channel ?? null;
+  const paymentModeLabel =
+    paymentChannel === 'UPI_ONSITE'
+      ? 'Department UPI (On-Site QR)'
+      : paymentChannel === 'CASH'
+        ? 'Cash (Counter)'
+        : p.payment_mode === 'OFFICE_RECEIPT'
+          ? 'Office Receipt'
+          : 'Online Gateway';
+
   return {
     id: p.id,
     receiptId: p.receipt_no,
+    memberAdminReceiptNo: p.member_admin_receipt_no ?? p.user?.admin_receipt_no ?? null,
     bookingOrPassRef: p.pass_or_booking_code ?? p.reference_id,
     isoTimestamp: createdDt.toISOString(),
     dateLabel,
@@ -316,7 +347,10 @@ export function mapApiPaymentToRow(p: ApiPaymentRecord): PaymentTransactionRow {
     facilityName: p.facility_name ?? p.facility_code ?? 'Sports Facility',
     facilityPurpose,
     paymentMode: p.payment_mode,
-    paymentModeLabel: p.payment_mode === 'OFFICE_RECEIPT' ? 'Office Receipt' : 'Online Gateway',
+    paymentModeLabel,
+    paymentChannel,
+    externalReferenceNo: p.external_reference_no ?? null,
+    notes: p.notes ?? null,
     baseFee,
     concessionDiscount,
     concessionPercent,
@@ -324,13 +358,22 @@ export function mapApiPaymentToRow(p: ApiPaymentRecord): PaymentTransactionRow {
     gstRate,
     gstAmount,
     finalTotalPaid,
+    quotedTotal,
     baseFeeFormatted: formatInr(baseFee),
     concessionDiscountFormatted: formatInr(concessionDiscount),
     taxableSubtotalFormatted: formatInr(taxableSubtotal),
     gstAmountFormatted: formatInr(gstAmount),
     totalPaidFormatted: formatInr(finalTotalPaid),
+    quotedTotalFormatted: formatInr(quotedTotal),
     status: p.status,
     statusLabel: getPaymentStatusLabel(p.status),
+    gatewayProvider: p.gatewayProvider ?? null,
+    gatewayOrderId: p.gatewayOrderId ?? null,
+    gatewayPaymentId: p.gatewayPaymentId ?? null,
+    gatewayRefundId: p.gatewayRefundId ?? null,
+    refundedAmount: p.refundedAmount ?? null,
+    refundStatus: p.refundStatus ?? 'NONE',
+    refundedAt: p.refundedAt ?? null,
     recordedByOfficerName:
       p.recorded_by_officer?.full_name ?? p.recorded_by_officer?.username ?? null,
   };
@@ -354,6 +397,11 @@ const AUDIT_ACTION_META: Record<
     badgeClass: 'bg-primary-fixed text-on-primary-fixed border border-primary/20',
     dotClass: 'bg-primary',
   },
+  FACILITY_TARIFF_UPDATED: {
+    label: 'Tariff Revised',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
+  },
   FACILITY_STATUS_UPDATED: {
     label: 'Facility Status Toggled',
     badgeClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
@@ -368,6 +416,11 @@ const AUDIT_ACTION_META: Record<
     label: 'Slot Edited',
     badgeClass: 'bg-primary-fixed text-on-primary-fixed border border-primary/20',
     dotClass: 'bg-primary',
+  },
+  SLOT_PRICING_UPDATED: {
+    label: 'Slot Pricing Revised',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
   },
   FACILITY_SLOT_BLOCKED: {
     label: 'Slot Blocked',
@@ -394,8 +447,48 @@ const AUDIT_ACTION_META: Record<
     badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
     dotClass: 'bg-emerald-600',
   },
+  FACILITY_WEEKLY_BLOCK_CREATED: {
+    label: 'Weekly Block Created',
+    badgeClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
+    dotClass: 'bg-amber-600',
+  },
+  FACILITY_WEEKLY_BLOCK_UPDATED: {
+    label: 'Weekly Block Updated',
+    badgeClass: 'bg-primary-fixed text-on-primary-fixed border border-primary/20',
+    dotClass: 'bg-primary',
+  },
+  FACILITY_WEEKLY_BLOCK_DELETED: {
+    label: 'Weekly Block Deleted',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
+  },
+  GOVT_PEN_APPROVED: {
+    label: 'Officer PEN Approved',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
+  },
+  GOVT_PEN_DECLINED: {
+    label: 'Officer PEN Declined',
+    badgeClass: 'bg-error-container/60 text-on-error-container border border-error/25',
+    dotClass: 'bg-error',
+  },
+  GOVT_PEN_REVOKED: {
+    label: 'Officer PEN Revoked',
+    badgeClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
+    dotClass: 'bg-amber-600',
+  },
+  MEMBERSHIP_REVIEW: {
+    label: 'Membership Reviewed',
+    badgeClass: 'bg-primary-fixed text-on-primary-fixed border border-primary/20',
+    dotClass: 'bg-primary',
+  },
   OFFICE_RECEIPT_PAYMENT: {
     label: 'Office Receipt Recorded',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
+  },
+  ADMIN_MEMBERSHIP_RENEWED: {
+    label: 'On-Site Renewal',
     badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
     dotClass: 'bg-emerald-600',
   },
@@ -403,6 +496,11 @@ const AUDIT_ACTION_META: Record<
     label: 'Account Status Updated',
     badgeClass: 'bg-error-container/60 text-on-error-container border border-error/25',
     dotClass: 'bg-error',
+  },
+  ADMIN_PASSWORD_RESET: {
+    label: 'Desk Password Reset',
+    badgeClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
+    dotClass: 'bg-amber-600',
   },
   OFFICER_AUTH: {
     label: 'Officer Sign-In',
@@ -413,6 +511,21 @@ const AUDIT_ACTION_META: Record<
     label: 'Booking Cancelled',
     badgeClass: 'bg-surface-container text-secondary border border-outline-variant/40',
     dotClass: 'bg-secondary',
+  },
+  BOOKING_REFUND_INITIATED: {
+    label: 'Refund Initiated',
+    badgeClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
+    dotClass: 'bg-amber-600',
+  },
+  BOOKING_REFUND_PROCESSED: {
+    label: 'Refund Processed',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200/80',
+    dotClass: 'bg-emerald-600',
+  },
+  BOOKING_REFUND_FAILED: {
+    label: 'Refund Failed',
+    badgeClass: 'bg-error-container/60 text-on-error-container border border-error/25',
+    dotClass: 'bg-error',
   },
   SYSTEM_SEED: {
     label: 'System Initialized',
@@ -452,13 +565,21 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
 
   const entityType: BackendAuditEntityType =
     log.target_entity ??
-    (cat.startsWith('FACILITY_SLOT_') || cat.startsWith('AUTHORITY_SLOT_') || cat.includes('BOOKING')
+    (cat.startsWith('FACILITY_SLOT_') ||
+      cat.startsWith('FACILITY_WEEKLY_BLOCK_') ||
+      cat.startsWith('AUTHORITY_SLOT_') ||
+      cat.startsWith('SLOT_PRICING') ||
+      cat.includes('BOOKING')
       ? 'SLOT'
       : cat.startsWith('FACILITY_')
         ? 'FACILITY'
-        : cat.includes('PAYMENT') || cat.includes('RECEIPT')
+        : cat.includes('PAYMENT') || cat.includes('RECEIPT') || cat === 'ADMIN_MEMBERSHIP_RENEWED'
           ? 'PAYMENT'
-          : cat.includes('USER_STATUS') || cat === 'OFFICER_AUTH'
+          : cat.includes('USER_STATUS') ||
+              cat === 'OFFICER_AUTH' ||
+              cat === 'ADMIN_PASSWORD_RESET' ||
+              cat.startsWith('GOVT_PEN_') ||
+              cat === 'MEMBERSHIP_REVIEW'
             ? 'USER'
             : 'SYSTEM');
 
@@ -487,9 +608,8 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
 
   if (details.start_time && details.end_time) {
     metaBadges.push({
-      label: `${String(details.start_time)}–${String(details.end_time)}${
-        details.date ? ` (${String(details.date)})` : ''
-      }`,
+      label: `${String(details.start_time)}–${String(details.end_time)}${details.date ? ` (${String(details.date)})` : ''
+        }`,
       tone: 'neutral',
     });
   }
@@ -504,6 +624,31 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
     });
   }
 
+  if (typeof details.admin_receipt_no === 'string' && details.admin_receipt_no.trim()) {
+    metaBadges.push({
+      label: `Receipt #${details.admin_receipt_no.trim()}`,
+      tone: 'primary',
+    });
+  }
+
+  if (typeof details.payment_method_label === 'string' && details.payment_method_label.trim()) {
+    metaBadges.push({
+      label: details.payment_method_label.trim(),
+      tone: 'neutral',
+    });
+  }
+
+  if (
+    typeof details.old_valid_until === 'string' &&
+    typeof details.new_valid_until === 'string' &&
+    details.new_valid_until.trim()
+  ) {
+    metaBadges.push({
+      label: `${details.old_valid_until} → ${details.new_valid_until}`,
+      tone: 'emerald',
+    });
+  }
+
   if (details.public_rate !== undefined && details.govt_rate !== undefined) {
     metaBadges.push({
       label: `Public ₹${String(details.public_rate)} / Govt ₹${String(details.govt_rate)}`,
@@ -511,7 +656,106 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
     });
   }
 
+  const rawTierDiffs = Array.isArray(details.tier_diffs)
+    ? (details.tier_diffs as Array<Record<string, unknown>>)
+    : [];
+
+  const tariffDiffs: AuditTariffDiffItem[] = rawTierDiffs.map((td) => {
+    const oldPub = td.old_public_rate ?? td.old_public_base_fee;
+    const newPub = td.new_public_rate ?? td.new_public_base_fee;
+    return {
+      bookingType: String(td.booking_type ?? 'FULL_COURT'),
+      oldPublicBaseFee: oldPub != null ? Number(oldPub) : null,
+      newPublicBaseFee: newPub != null ? Number(newPub) : null,
+      oldGovtRate: td.old_govt_rate != null ? Number(td.old_govt_rate) : null,
+      newGovtRate: td.new_govt_rate != null ? Number(td.new_govt_rate) : null,
+      oldGstPercent: td.old_gst_percent != null ? Number(td.old_gst_percent) : null,
+      newGstPercent: td.new_gst_percent != null ? Number(td.new_gst_percent) : null,
+    };
+  });
+
+  for (const td of tariffDiffs) {
+    const tierLabel = td.bookingType.replace(/_/g, ' ');
+    const parts: string[] = [];
+    if (td.oldPublicBaseFee !== td.newPublicBaseFee && td.newPublicBaseFee !== null) {
+      parts.push(
+        `Pub ₹${td.oldPublicBaseFee ?? '—'}→₹${td.newPublicBaseFee}`
+      );
+    }
+    if (td.oldGovtRate !== td.newGovtRate && td.newGovtRate !== null) {
+      parts.push(
+        `Govt ₹${td.oldGovtRate ?? '—'}→₹${td.newGovtRate}`
+      );
+    }
+    if (td.oldGstPercent !== td.newGstPercent && td.newGstPercent !== null) {
+      parts.push(
+        `GST ${td.oldGstPercent ?? '—'}%→${td.newGstPercent}%`
+      );
+    }
+    if (parts.length > 0) {
+      metaBadges.push({
+        label: `${tierLabel}: ${parts.join(' · ')}`,
+        tone: 'primary',
+      });
+    }
+  }
+
+  const rawSlotPricingDiffs = Array.isArray(details.slot_pricing_diffs)
+    ? (details.slot_pricing_diffs as Array<Record<string, any>>)
+    : [];
+
+  const slotPricingDiffs: AuditSlotPricingDiffItem[] = rawSlotPricingDiffs.map((sd, index) => ({
+    slotId: String(sd.slot_id ?? `slot-${index}`),
+    windowLabel: `${String(sd.start_time ?? '')}–${String(sd.end_time ?? '')}`,
+    oldTierLabel: sd.before?.pricing_tier_label ?? null,
+    newTierLabel: sd.after?.pricing_tier_label ?? null,
+    oldPublicRate: Number(sd.before?.effective_public_rate ?? 0),
+    newPublicRate: Number(sd.after?.effective_public_rate ?? 0),
+    oldGovtRate: Number(sd.before?.effective_govt_rate ?? 0),
+    newGovtRate: Number(sd.after?.effective_govt_rate ?? 0),
+    oldHalfPublicRate:
+      sd.before?.effective_half_court_public_rate != null
+        ? Number(sd.before.effective_half_court_public_rate)
+        : null,
+    newHalfPublicRate:
+      sd.after?.effective_half_court_public_rate != null
+        ? Number(sd.after.effective_half_court_public_rate)
+        : null,
+    oldHalfGovtRate:
+      sd.before?.effective_half_court_govt_rate != null
+        ? Number(sd.before.effective_half_court_govt_rate)
+        : null,
+    newHalfGovtRate:
+      sd.after?.effective_half_court_govt_rate != null
+        ? Number(sd.after.effective_half_court_govt_rate)
+        : null,
+  }));
+
+  if (slotPricingDiffs.length > 0) {
+    if (typeof details.pricing_tier_label === 'string' && details.pricing_tier_label.trim()) {
+      metaBadges.push({
+        label: details.pricing_tier_label.trim(),
+        tone: 'primary',
+      });
+    } else if (details.update_mode === 'RESET_TO_BASE') {
+      metaBadges.push({
+        label: 'Reset to Base Tariff',
+        tone: 'neutral',
+      });
+    }
+    metaBadges.push({
+      label: `${slotPricingDiffs.length} ${slotPricingDiffs.length === 1 ? 'Slot' : 'Slots'}`,
+      tone: 'emerald',
+    });
+  }
+
+  const revisionReason =
+    typeof details.revision_reason === 'string' && details.revision_reason.trim()
+      ? details.revision_reason.trim()
+      : null;
+
   const conciseReason =
+    revisionReason ||
     log.reason ||
     (typeof details.reason === 'string' && details.reason) ||
     (typeof details.internal_reason === 'string' && details.internal_reason) ||
@@ -525,18 +769,13 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
 
   return {
     id: log.id,
-    isoTimestamp: log.timestamp ?? dt.toISOString(),
-    date: dt.toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }),
-    timeIst: dt.toLocaleTimeString('en-IN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }),
+    isoTimestamp: log.timestamp ?? (Number.isNaN(dt.getTime()) ? log.created_at : dt.toISOString()),
+    date: formatIstDate(dt, { day: '2-digit', month: 'short', year: 'numeric' }, log.created_at),
+    timeIst: formatIstTime(
+      dt,
+      { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false },
+      '00:00:00'
+    ),
     officerInitials: getInitials(officerName),
     officerAvatarClass: 'bg-primary-fixed text-primary',
     officerName,
@@ -554,6 +793,72 @@ export function mapApiAuditLogToEntry(log: ApiAuditLog): AuditLogEntry {
     targetRefId: log.target_ref_id || log.id.slice(0, 12),
     targetLabel,
     reason: conciseReason,
+    revisionReason,
+    ...(tariffDiffs.length > 0 ? { tariffDiffs } : {}),
+    ...(slotPricingDiffs.length > 0 ? { slotPricingDiffs } : {}),
     metaBadges,
+  };
+}
+
+export interface AdminMemberPassDisplay {
+  planLabel: string;
+  renewalStatus: BackendRenewalStatus | null;
+  daysRemaining: number | null;
+  validUntilLabel: string | null;
+}
+
+function formatUtcShortDate(dateStr?: string | null): string | null {
+  if (!dateStr) return null;
+  const formatted = formatIstDate(
+    dateStr.slice(0, 10),
+    { day: '2-digit', month: 'short', year: 'numeric' },
+    ''
+  );
+  return formatted || null;
+}
+
+function computeIstDaysRemaining(validUntil?: string | null): number | null {
+  if (!validUntil) return null;
+  const todayIstStr = getTodayIstIso();
+  const todayMs = Date.parse(`${todayIstStr}T00:00:00Z`);
+  const endMs = Date.parse(`${validUntil.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(todayMs) || !Number.isFinite(endMs)) return null;
+  return Math.round((endMs - todayMs) / 86_400_000);
+}
+
+/**
+ * Formats pass badge, canonical plan title (`6-Month Synthetic Track Pass`), and `Valid until` date
+ * consistently for Admin Members Registry rows without falling back to placeholders.
+ */
+export function formatAdminMemberPassDisplay(
+  member: ApiAdminMemberDirectoryItem
+): AdminMemberPassDisplay {
+  const planLabel =
+    member.renewal_fee_preview?.plan_label ??
+    member.active_pass_plan ??
+    (member.membership_facility_code === 'BADMINTON_COURT'
+      ? 'Monthly Indoor Badminton Batch'
+      : member.membership_duration_months === 6
+        ? '6-Month Synthetic Track Pass'
+        : member.membership_duration_months === 1
+          ? '1-Month Synthetic Track Pass'
+          : member.membership_facility_name ?? 'Facility Subscription');
+
+  const computedDays =
+    typeof member.days_remaining === 'number' && Number.isFinite(member.days_remaining)
+      ? member.days_remaining
+      : computeIstDaysRemaining(member.valid_until);
+
+  let renewalStatus = member.renewal_status;
+  if (!renewalStatus && member.membership_status === 'ACTIVE' && computedDays !== null) {
+    renewalStatus =
+      computedDays < 0 ? 'RENEWAL_NEEDED' : computedDays <= 5 ? 'EXPIRING_SOON' : 'ACTIVE';
+  }
+
+  return {
+    planLabel,
+    renewalStatus,
+    daysRemaining: computedDays,
+    validUntilLabel: formatUtcShortDate(member.valid_until),
   };
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   Building2,
@@ -8,10 +9,11 @@ import {
   Clock,
   CreditCard,
   ExternalLink,
+  Footprints,
   Loader2,
   ReceiptText,
+  RotateCcw,
   ShieldCheck,
-  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -25,19 +27,35 @@ import {
   type BackendCourtPartition,
   type BackendSlotBookingStatus,
 } from '@/api/client';
-import { BookingReceiptCard } from '@/components/bookings/BookingReceiptCard';
+import { completeGatewayOrMockSettlement } from '@/lib/razorpay';
+import {
+  GatewayReferenceStrip,
+  normalizeRefundStatus,
+  RazorpayVerifyingOverlay,
+} from '@/components/payments/RefundStatusBadge';
+import { triggerNotificationsRefresh } from '@/components/layout/NotificationBell';
+import { BookingReceiptDrawer } from '@/components/bookings/BookingReceiptDrawer';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PaginationControls } from '@/components/ui/Pagination';
+import { MemberActivityInsights } from '@/components/bookings/MemberActivityInsights';
+import { TrackMembershipProgressCard } from '@/components/membership/TrackMembershipProgressCard';
 import { useAuth } from '@/context/AuthContext';
+import { useFeatures } from '@/context/FeaturesContext';
 import { useLanguage } from '@/context/LanguageContext';
 import type { BookingReceiptData } from '@/types/bookings';
+import { resolveEffectiveTotalPaid } from '@/utils/gstCalc';
 import '@/styles/bookings.css';
 
 type FilterTab = 'ALL' | 'UPCOMING' | 'CONFIRMED' | 'PENDING_PAYMENT' | 'CANCELLED';
 
+const PAGE_SIZE = 10;
+
 function formatTime12h(hhmm: string): string {
   const [hStr, mStr] = hhmm.split(':');
   const h = Number.parseInt(hStr ?? '0', 10);
-  const suffix = h >= 12 ? 'PM' : 'AM';
-  const hour12 = h % 12 || 12;
+  const normalizedH = h % 24;
+  const suffix = normalizedH >= 12 ? 'PM' : 'AM';
+  const hour12 = normalizedH % 12 || 12;
   return `${String(hour12).padStart(2, '0')}:${mStr ?? '00'} ${suffix}`;
 }
 
@@ -63,13 +81,46 @@ function formatInr(amount?: string | number | null): string {
   })}`;
 }
 
-function formatCourtMode(partition: BackendCourtPartition, facilityCode?: string): string {
+function formatCourtMode(
+  partition: BackendCourtPartition,
+  facilityCode?: string,
+  activityMode?: string,
+): string {
+  if (activityMode === 'ATHLETIC_MEET') return 'Athletic Meet (Full Day)';
+  if (activityMode === 'TOURNAMENT_HIRE') return 'Tournament Hire';
+  if (activityMode === 'TRACK_CHECKIN') return 'Track Pass Visit';
   if (partition === 'HALF_A') return 'Half Court A (5s)';
   if (partition === 'HALF_B') return 'Half Court B (5s)';
+  if (facilityCode === 'BADMINTON_COURT') return 'Court 2 (90-Min Batch)';
   return facilityCode === 'POLICE_TURF' ? 'Full Court (7s)' : 'Full Court';
 }
 
-function getStatusPill(status: BackendSlotBookingStatus): { label: string; classes: string } {
+function getTrackVisitSessionLabel(startTimeFormatted?: string): 'Morning Session' | 'Evening Session' {
+  const hour = Number.parseInt((startTimeFormatted ?? '06:00').split(':')[0] ?? '6', 10);
+  return hour < 12 ? 'Morning Session' : 'Evening Session';
+}
+
+const SYNTHETIC_TRACK_DISPLAY_NAME = 'Kannur City Police 8-Lane Synthetic Athletic Track';
+
+function formatHoldExpiryTimeIst(isoStr?: string | null): string | null {
+  if (!isoStr) return null;
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    hourCycle: 'h23',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function getStatusPill(
+  status: BackendSlotBookingStatus,
+  holdExpiresAt?: string | null,
+  hasSettlementReceipt?: boolean,
+  bookingRefundsEnabled = true,
+): { label: string; classes: string } {
   switch (status) {
     case 'CONFIRMED':
       return {
@@ -82,12 +133,24 @@ function getStatusPill(status: BackendSlotBookingStatus): { label: string; class
         classes: 'bg-amber-50 border-amber-200 text-amber-800',
       };
     case 'REFUNDED':
+      if (!bookingRefundsEnabled) {
+        return {
+          label: 'Cancelled',
+          classes: 'bg-slate-100 border-slate-200 text-slate-600',
+        };
+      }
       return {
         label: 'Refunded',
         classes: 'bg-indigo-50 border-indigo-200 text-indigo-700',
       };
     case 'CANCELLED':
     default:
+      if (holdExpiresAt && !hasSettlementReceipt) {
+        return {
+          label: 'Hold Expired',
+          classes: 'bg-slate-100 border-slate-200 text-slate-600',
+        };
+      }
       return {
         label: 'Cancelled',
         classes: 'bg-slate-100 border-slate-200 text-slate-600',
@@ -97,6 +160,7 @@ function getStatusPill(status: BackendSlotBookingStatus): { label: string; class
 
 export default function MyBookingsPage() {
   const { user, loading: authLoading } = useAuth();
+  const { bookingRefundsEnabled } = useFeatures();
   const { t } = useLanguage();
 
   const [bookings, setBookings] = useState<ApiSlotBooking[]>([]);
@@ -104,7 +168,9 @@ export default function MyBookingsPage() {
   const [payments, setPayments] = useState<ApiPaymentRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [selectedReceipt, setSelectedReceipt] = useState<BookingReceiptData | null>(null);
+  const [verifyingPayment, setVerifyingPayment] = useState<boolean>(false);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -139,76 +205,164 @@ export default function MyBookingsPage() {
     loadData();
   }, [loadData]);
 
+  // Refresh automatically when an active 10-minute payment hold expires while viewing My Bookings
   useEffect(() => {
-    if (!selectedReceipt) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedReceipt(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selectedReceipt]);
+    const activeHoldExpiries = bookings
+      .filter((b) => b.status === 'PENDING_PAYMENT' && Boolean(b.holdExpiresAt))
+      .map((b) => new Date(b.holdExpiresAt!).getTime())
+      .filter((ms) => Number.isFinite(ms));
+
+    if (activeHoldExpiries.length === 0) return;
+
+    const earliestExpiryMs = Math.min(...activeHoldExpiries);
+    const delayMs = Math.max(1000, earliestExpiryMs - Date.now() + 500);
+    const timerId = window.setTimeout(() => {
+      void loadData();
+    }, Math.min(delayMs, 60_000));
+
+    return () => window.clearTimeout(timerId);
+  }, [bookings, loadData]);
+
+  const handleCloseReceipt = useCallback(() => {
+    setSelectedReceipt(null);
+  }, []);
+
+  const findLinkedPayment = useCallback(
+    (bookingId: string): ApiPaymentRecord | undefined => {
+      const matches = payments.filter(
+        (p) => p.reference_type === 'SLOT_BOOKING' && p.reference_id === bookingId,
+      );
+      return (
+        matches.find((p) => p.status === 'SETTLED' || p.status === 'REFUNDED') ??
+        matches.find((p) => Boolean(p.gatewayRefundId) || Boolean(p.gatewayPaymentId)) ??
+        matches[0]
+      );
+    },
+    [payments],
+  );
 
   const toReceiptData = useCallback(
     (booking: ApiSlotBooking): BookingReceiptData => {
-      const payment = payments.find(
-        (p) => p.reference_type === 'SLOT_BOOKING' && p.reference_id === booking.id,
-      );
+      const payment = findLinkedPayment(booking.id);
       const userCategory: 'PUBLIC' | 'GOVT_PERSONNEL' =
         booking.user_category ??
         (user?.role === 'GOVT_PERSONNEL' ? 'GOVT_PERSONNEL' : 'PUBLIC');
       const totalNum = Number(payment?.total_amount ?? booking.total_amount ?? 0);
-      const taxable = Number(payment?.base_amount ?? (totalNum > 0 ? totalNum / 1.18 : 0));
-      const gst = Number(payment?.gst_amount ?? Math.max(0, totalNum - taxable));
+      const taxable = Number(
+        payment?.base_amount ?? booking.fee_breakdown?.base_amount ?? totalNum,
+      );
+      const gst = Number(
+        payment?.gst_amount ?? booking.fee_breakdown?.gst_amount ?? Math.max(0, totalNum - taxable),
+      );
+      const inferredGstRate =
+        booking.fee_breakdown?.gst_percent !== undefined
+          ? Number(booking.fee_breakdown.gst_percent)
+          : taxable > 0
+            ? Math.round((gst / taxable) * 10000) / 100
+            : 0;
+
+      const isTrackCheckIn = booking.activity_mode === 'TRACK_CHECKIN';
+      const sessionWindowLabel = isTrackCheckIn
+        ? getTrackVisitSessionLabel(booking.start_time_formatted)
+        : null;
 
       return {
         bookingId: booking.id,
         bookingReference: booking.booking_code,
         receiptNo: booking.receipt?.receipt_no ?? payment?.receipt_no ?? null,
         status: booking.status,
-        venueName: booking.facility?.name ?? 'Kannur City Police Sports Facility',
-        facilityCode: booking.facility?.code,
+        venueName: isTrackCheckIn
+          ? SYNTHETIC_TRACK_DISPLAY_NAME
+          : (booking.facility?.name ?? 'Kannur City Police Sports Facility'),
+        facilityCode: isTrackCheckIn ? 'SYNTHETIC_TRACK' : booking.facility?.code,
         courtPartition: booking.court_partition,
-        courtModeLabel: formatCourtMode(booking.court_partition, booking.facility?.code),
+        courtModeLabel: isTrackCheckIn
+          ? `Track Pass Visit · ${sessionWindowLabel}`
+          : formatCourtMode(booking.court_partition, booking.facility?.code, booking.activity_mode),
+        activityMode: booking.activity_mode,
         dateLabel: formatDateLabel(booking.booking_date_formatted),
         timeSlotLabel: `${formatTime12h(booking.start_time_formatted)} – ${formatTime12h(
           booking.end_time_formatted,
         )}`,
+        bookingDateIso: booking.booking_date_formatted,
+        startTime: booking.start_time_formatted,
+        endTime: booking.end_time_formatted,
+        durationHours: booking.duration_hours,
+        pricingTierLabel: isTrackCheckIn ? 'Track Pass Visit' : (booking.pricing_tier_label ?? null),
+        gstMode: booking.receipt?.gst_mode ?? payment?.gst_mode ?? booking.gst_mode ?? 'EXCLUSIVE',
         memberName: user?.full_name ?? 'Member',
         memberUsername: user?.username,
         userCategory,
         paymentMode: booking.receipt?.payment_mode ?? payment?.payment_mode ?? null,
         paidAt: booking.receipt?.paid_at ?? payment?.created_at ?? booking.created_at,
-        pricingBreakdown: booking.pricing_breakdown ??
-          payment?.pricing_breakdown ?? {
-            base_fee: taxable.toFixed(2),
-            concession_discount: '0.00',
-            concession_percent: 0,
-            taxable_subtotal: taxable.toFixed(2),
-            gst_rate: 18,
-            gst_amount: gst.toFixed(2),
-            final_total_paid: totalNum.toFixed(2),
-          },
+        gatewayProvider:
+          booking.receipt?.gatewayProvider ?? payment?.gatewayProvider ?? null,
+        gatewayPaymentId:
+          booking.receipt?.gatewayPaymentId ?? payment?.gatewayPaymentId ?? null,
+        gatewayOrderId:
+          booking.receipt?.gatewayOrderId ?? payment?.gatewayOrderId ?? null,
+        gatewayRefundId:
+          booking.receipt?.gatewayRefundId ?? payment?.gatewayRefundId ?? null,
+        refundStatus: booking.receipt?.refundStatus ?? payment?.refundStatus ?? 'NONE',
+        refundedAmount:
+          booking.receipt?.refundedAmount ?? payment?.refundedAmount ?? null,
+        refundedAt: booking.receipt?.refundedAt ?? payment?.refundedAt ?? null,
+        pricingBreakdown: (() => {
+          const raw = booking.pricing_breakdown ??
+            payment?.pricing_breakdown ?? {
+              base_fee: taxable.toFixed(2),
+              concession_discount: '0.00',
+              concession_percent: 0,
+              taxable_subtotal: taxable.toFixed(2),
+              gst_rate: inferredGstRate,
+              gst_amount: gst.toFixed(2),
+              final_total_paid: totalNum.toFixed(2),
+            };
+          return {
+            ...raw,
+            final_total_paid: resolveEffectiveTotalPaid(raw, totalNum),
+          };
+        })(),
       };
     },
-    [payments, user],
+    [findLinkedPayment, user],
   );
 
   const handleSettlePending = async (booking: ApiSlotBooking) => {
     setBusyBookingId(booking.id);
     try {
-      const settled = await paymentsApi.settle({
+      const rawSettled = await paymentsApi.settle({
         reference_type: 'SLOT_BOOKING',
         reference_id: booking.id,
       });
-      showToast(`Booking ${booking.booking_code} confirmed. Receipt ${settled.payment.receipt_no} issued.`);
+      const settled = await completeGatewayOrMockSettlement(rawSettled, {
+        description: `${booking.facility?.name ?? 'Sports Facility'} (${booking.booking_code})`,
+        onVerifyingChange: setVerifyingPayment,
+        verifyPayment: paymentsApi.verifyRazorpay,
+      });
+      showToast(`Booking & Receipt ${settled.payment.receipt_no} confirmed.`);
       await loadData();
+      triggerNotificationsRefresh();
       const updatedBooking: ApiSlotBooking = {
         ...booking,
         status: 'CONFIRMED',
         receipt: {
           receipt_no: settled.payment.receipt_no,
           payment_mode: settled.payment.payment_mode,
+          gst_mode: settled.receipt?.gst_mode ?? settled.payment.gst_mode,
           status: settled.payment.status,
+          gatewayProvider:
+            settled.receipt?.gatewayProvider ?? settled.payment.gatewayProvider ?? null,
+          gatewayPaymentId:
+            settled.receipt?.gatewayPaymentId ?? settled.payment.gatewayPaymentId ?? null,
+          gatewayOrderId:
+            settled.receipt?.gatewayOrderId ?? settled.payment.gatewayOrderId ?? null,
+          gatewayRefundId:
+            settled.receipt?.gatewayRefundId ?? settled.payment.gatewayRefundId ?? null,
+          refundStatus: settled.receipt?.refundStatus ?? settled.payment.refundStatus ?? 'NONE',
+          refundedAmount:
+            settled.receipt?.refundedAmount ?? settled.payment.refundedAmount ?? null,
+          refundedAt: settled.receipt?.refundedAt ?? settled.payment.refundedAt ?? null,
           paid_at: settled.payment.created_at,
         },
         pricing_breakdown:
@@ -218,7 +372,14 @@ export default function MyBookingsPage() {
       };
       setSelectedReceipt(toReceiptData(updatedBooking));
     } catch (error) {
-      showToast(error instanceof ApiError ? error.message : 'Unable to settle payment.');
+      showToast(
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error && error.message
+            ? error.message
+            : 'Unable to settle payment.',
+      );
+      await loadData();
     } finally {
       setBusyBookingId(null);
     }
@@ -227,9 +388,18 @@ export default function MyBookingsPage() {
   const handleCancelBooking = async (booking: ApiSlotBooking) => {
     setBusyBookingId(booking.id);
     try {
-      await bookingsApi.cancel(booking.id, 'Cancelled by member via Member Portal');
-      showToast(`Booking ${booking.booking_code} cancelled.`);
+      const res = await bookingsApi.cancel(booking.id, 'Cancelled by member via Member Portal');
+      if (bookingRefundsEnabled && res.refund?.refund_id) {
+        const isRefundProcessed =
+          normalizeRefundStatus(res.refund.refund_status) === 'REFUND_PROCESSED';
+        showToast(
+          `Booking ${booking.booking_code} cancelled. Refund ₹${res.refund.refund_amount} (${res.refund.refund_id}) ${isRefundProcessed ? 'processed' : 'initiated'}.`,
+        );
+      } else {
+        showToast(`Booking ${booking.booking_code} cancelled.`);
+      }
       await loadData();
+      triggerNotificationsRefresh();
     } catch (error) {
       showToast(error instanceof ApiError ? error.message : 'Unable to cancel booking.');
     } finally {
@@ -254,21 +424,26 @@ export default function MyBookingsPage() {
     });
   }, [bookings, activeTab, todayIso]);
 
-  const stats = useMemo(() => {
-    const confirmed = bookings.filter((b) => b.status === 'CONFIRMED');
-    const upcoming = confirmed.filter((b) => b.booking_date_formatted >= todayIso).length;
-    const totalPaid = confirmed.reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
-    return {
-      total: bookings.length,
-      upcoming,
-      totalPaid,
-    };
-  }, [bookings, todayIso]);
+  const totalPages = Math.max(1, Math.ceil(filteredBookings.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedBookings = useMemo(
+    () => filteredBookings.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredBookings, safePage],
+  );
 
   const activeTrackPass = useMemo(
     () => memberships.find((m) => m.status === 'ACTIVE') ?? null,
     [memberships],
   );
+
+  if (authLoading) {
+    return (
+      <PageLoader
+        kind="wave"
+        caption={t('Loading your bookings...')}
+      />
+    );
+  }
 
   if (!authLoading && !user) {
     return (
@@ -279,21 +454,18 @@ export default function MyBookingsPage() {
           </span>
           <div>
             <h1 className="font-display text-[22px] font-bold text-[#0F172A]">
-              {t('Sign in to view your bookings', 'നിങ്ങളുടെ ബുക്കിംഗുകൾ കാണാൻ സൈൻ ഇൻ ചെയ്യുക')}
+              {t('Sign in to view your bookings')}
             </h1>
             <p className="text-[13.5px] text-[#64748B] mt-1.5 leading-relaxed">
-              {t(
-                'Access your live slot reservations, track membership receipts, and printable GST fee summaries.',
-                'നിങ്ങളുടെ തത്സമയ ബുക്കിംഗുകളും ഫീസ് രസീതുകളും കാണാൻ അക്കൗണ്ടിൽ പ്രവേശിക്കുക.',
-              )}
+              {t('Access your live slot reservations, track membership receipts, and printable GST fee summaries.')}
             </p>
           </div>
           <div className="flex items-center gap-2.5 mt-1">
             <Link to="/login" className="btn-primary !h-11 px-6 text-[14px] inline-flex items-center">
-              {t('Sign in', 'സൈൻ ഇൻ')}
+              {t('Sign in')}
             </Link>
             <Link to="/register" className="btn-glass !h-11 px-5 text-[14px] inline-flex items-center">
-              {t('Create account', 'അക്കൗണ്ട് തുടങ്ങുക')}
+              {t('Create account')}
             </Link>
           </div>
         </div>
@@ -314,10 +486,10 @@ export default function MyBookingsPage() {
           <div>
             <div className="inline-flex items-center gap-1.5 text-[#165DF5] text-[12.5px] font-semibold">
               <ReceiptText className="w-4 h-4" />
-              <span>{t('Reservations & Official Receipts', 'ബുക്കിംഗുകളും ഔദ്യോഗിക രസീതുകളും')}</span>
+              <span>{t('Reservations & Official Receipts')}</span>
             </div>
             <h1 className="font-display text-[30px] sm:text-[36px] md:text-[40px] font-extrabold text-[#0F172A] tracking-[-0.03em] leading-[1.08] mt-1">
-              {t('My Bookings', 'എന്റെ ബുക്കിംഗുകൾ')}
+              {t('My Bookings')}
             </h1>
           </div>
 
@@ -326,87 +498,32 @@ export default function MyBookingsPage() {
             className="btn-primary !h-11 px-5 text-[13.5px] inline-flex items-center gap-2 self-start md:self-auto"
           >
             <CalendarPlus className="w-4 h-4" />
-            <span>{t('Book a New Slot', 'പുതിയ സ്ലോട്ട് ബുക്ക് ചെയ്യുക')}</span>
+            <span>{t('Book a New Slot')}</span>
           </Link>
         </header>
 
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="rounded-[20px] bg-white/85 backdrop-blur-xl border border-slate-200/85 p-4 sm:p-5 shadow-[0_10px_28px_-16px_rgba(15,23,42,0.1)]">
-            <p className="text-[11.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-              {t('Total Bookings', 'ആകെ ബുക്കിംഗുകൾ')}
-            </p>
-            <p className="font-display text-[28px] font-extrabold text-[#0F172A] tabular-nums mt-1">
-              {stats.total}
-            </p>
-          </div>
+        {/* Member Activity Insights Panel (6-Month SVG Bar Chart, Venue Mix, 3 Micro-KPI Pills) */}
+        <MemberActivityInsights
+          bookings={bookings}
+          memberships={memberships}
+          userRole={user?.role}
+          loading={loading}
+        />
 
-          <div className="rounded-[20px] bg-white/85 backdrop-blur-xl border border-slate-200/85 p-4 sm:p-5 shadow-[0_10px_28px_-16px_rgba(15,23,42,0.1)]">
-            <p className="text-[11.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-              {t('Upcoming Confirmed', 'വരാനിരിക്കുന്നവ')}
-            </p>
-            <p className="font-display text-[28px] font-extrabold text-[#165DF5] tabular-nums mt-1">
-              {stats.upcoming}
-            </p>
-          </div>
-
-          <div className="rounded-[20px] bg-white/85 backdrop-blur-xl border border-slate-200/85 p-4 sm:p-5 shadow-[0_10px_28px_-16px_rgba(15,23,42,0.1)]">
-            <p className="text-[11.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-              {t('Total Fee Paid', 'ആകെ അടച്ച ഫീസ്')}
-            </p>
-            <p className="font-display text-[26px] font-extrabold text-emerald-700 tabular-nums mt-1">
-              {formatInr(stats.totalPaid)}
-            </p>
-          </div>
-        </div>
-
-        {/* Active Track Membership Banner (if any) */}
+        {/* Active Synthetic Athletic Track Membership Progress Bar (if any) */}
         {activeTrackPass && (
-          <div className="rounded-[22px] bg-gradient-to-r from-[#165DF5]/[0.07] via-white/90 to-emerald-50/70 border border-[#165DF5]/20 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <span className="w-11 h-11 rounded-2xl bg-[#165DF5] text-white flex items-center justify-center shrink-0 shadow-sm">
-                <CreditCard className="w-5 h-5" />
-              </span>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#165DF5]">
-                    {t('Active Monthly Membership', 'സജീവ പ്രതിമാസ അംഗത്വം')}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-bold">
-                    ACTIVE
-                  </span>
-                </div>
-                <p className="font-display text-[17px] font-bold text-[#0F172A] mt-0.5">
-                  {activeTrackPass.facility?.name ?? 'Synthetic 400m Athletic Track'}{' '}
-                  <span className="font-mono text-[13px] font-semibold text-[#64748B]">
-                    ({activeTrackPass.pass_code})
-                  </span>
-                </p>
-                <p className="text-[12.5px] text-[#475569] mt-0.5">
-                  {t('Valid until', 'കാലാവധി:')} {formatDateLabel(activeTrackPass.end_date)} •{' '}
-                  {activeTrackPass.session_window} {t('Session', 'സെഷൻ')}
-                </p>
-              </div>
-            </div>
-            <Link
-              to="/membership/pass"
-              className="btn-primary !h-10 px-4 text-[13px] inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap"
-            >
-              <ReceiptText className="w-4 h-4" />
-              <span>{t('View Membership Receipt', 'അംഗത്വ രസീത് കാണുക')}</span>
-            </Link>
-          </div>
+          <TrackMembershipProgressCard membership={activeTrackPass} showReceiptLink />
         )}
 
-        {/* Filter Tabs */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Filter Tabs (single swipeable row on mobile, wrapping on sm+) */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:flex-wrap">
           {(
             [
-              { id: 'ALL', label: t('All Bookings', 'എല്ലാം') },
-              { id: 'UPCOMING', label: t('Upcoming', 'വരാനിരിക്കുന്നവ') },
-              { id: 'CONFIRMED', label: t('Confirmed', 'സ്ഥിരീകരിച്ചവ') },
-              { id: 'PENDING_PAYMENT', label: t('Pending Payment', 'പേയ്‌മെന്റ് ബാക്കി') },
-              { id: 'CANCELLED', label: t('Cancelled', 'റദ്ദാക്കിയവ') },
+              { id: 'ALL', label: t('All Bookings') },
+              { id: 'UPCOMING', label: t('Upcoming') },
+              { id: 'CONFIRMED', label: t('Confirmed') },
+              { id: 'PENDING_PAYMENT', label: t('Pending Payment') },
+              { id: 'CANCELLED', label: t('Cancelled') },
             ] as const
           ).map((tab) => {
             const isActive = activeTab === tab.id;
@@ -414,8 +531,11 @@ export default function MyBookingsPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-9 px-4 rounded-full text-[13px] font-semibold transition-all ${
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setCurrentPage(1);
+                }}
+                className={`h-9 px-4 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-[#165DF5] text-white shadow-[0_6px_16px_rgba(22,93,245,0.28)]'
                     : 'bg-white/80 border border-slate-200/90 text-[#475569] hover:text-[#0F172A] hover:bg-white'
@@ -429,12 +549,11 @@ export default function MyBookingsPage() {
 
         {/* Bookings List */}
         {loading ? (
-          <div className="rounded-[24px] bg-white/85 border border-slate-200/85 p-12 flex flex-col items-center justify-center gap-3 text-[#64748B]">
-            <Loader2 className="w-6 h-6 animate-spin text-[#165DF5]" />
-            <span className="text-[14px] font-medium">
-              {t('Loading your bookings...', 'ബുക്കിംഗുകൾ ലോഡ് ചെയ്യുന്നു...')}
-            </span>
-          </div>
+          <PageLoader
+            compact
+            kind="wave"
+            caption={t('Loading your bookings...')}
+          />
         ) : filteredBookings.length === 0 ? (
           <div className="rounded-[24px] bg-white/85 border border-slate-200/85 p-10 text-center flex flex-col items-center gap-3">
             <span className="w-12 h-12 rounded-2xl bg-slate-100 text-[#64748B] flex items-center justify-center">
@@ -442,13 +561,10 @@ export default function MyBookingsPage() {
             </span>
             <div>
               <h2 className="font-display text-[18px] font-bold text-[#0F172A]">
-                {t('No bookings in this view', 'ഈ വിഭാഗത്തിൽ ബുക്കിംഗുകളൊന്നുമില്ല')}
+                {t('No bookings in this view')}
               </h2>
               <p className="text-[13.5px] text-[#64748B] mt-1">
-                {t(
-                  'Reserve an hourly court slot to see your booking confirmation and fee receipt here.',
-                  'ബുക്കിംഗ് സ്ഥിരീകരണവും ഫീസ് രസീതും കാണാൻ ഒരു കോർട്ട് സ്ലോട്ട് ബുക്ക് ചെയ്യുക.',
-                )}
+                {t('Reserve an hourly court slot to see your booking confirmation and fee receipt here.')}
               </p>
             </div>
             <Link
@@ -456,16 +572,73 @@ export default function MyBookingsPage() {
               className="btn-primary !h-10 px-5 text-[13.5px] inline-flex items-center gap-2 mt-1"
             >
               <CalendarPlus className="w-4 h-4" />
-              <span>{t('Browse Available Slots', 'സ്ലോട്ടുകൾ കാണുക')}</span>
+              <span>{t('Browse Available Slots')}</span>
             </Link>
           </div>
         ) : (
+          <>
           <div className="grid grid-cols-1 gap-4">
-            {filteredBookings.map((booking) => {
-              const pill = getStatusPill(booking.status);
+            {paginatedBookings.map((booking) => {
+              const linkedPayment = findLinkedPayment(booking.id);
+              const effectiveGatewayPaymentId =
+                booking.receipt?.gatewayPaymentId ?? linkedPayment?.gatewayPaymentId ?? null;
+              const effectiveGatewayRefundId =
+                booking.receipt?.gatewayRefundId ?? linkedPayment?.gatewayRefundId ?? null;
+              const effectiveRefundStatus =
+                booking.receipt?.refundStatus ?? linkedPayment?.refundStatus ?? 'NONE';
+              const effectiveRefundedAmount =
+                booking.receipt?.refundedAmount ?? linkedPayment?.refundedAmount ?? null;
+              const effectiveReceiptStatus =
+                booking.receipt?.status ?? linkedPayment?.status ?? null;
+              const hasSettledPayment = Boolean(
+                effectiveReceiptStatus === 'SETTLED' ||
+                  effectiveReceiptStatus === 'REFUNDED' ||
+                  (Boolean(effectiveGatewayPaymentId) &&
+                    normalizeRefundStatus(effectiveRefundStatus) !== 'NONE'),
+              );
+              const rawPaidNum = Number(booking.total_paid ?? 0);
+              const resolvedTotalPaid =
+                Number.isFinite(rawPaidNum) && rawPaidNum > 0
+                  ? rawPaidNum
+                  : hasSettledPayment
+                    ? Number(booking.pricing_breakdown?.final_total_paid ?? booking.total_amount ?? 0)
+                    : 0;
+              const showTotalPayable =
+                booking.status === 'PENDING_PAYMENT' ||
+                ((booking.status === 'CANCELLED' || booking.status === 'REFUNDED') &&
+                  resolvedTotalPaid === 0);
+
+              const pill = getStatusPill(
+                booking.status,
+                booking.holdExpiresAt,
+                hasSettledPayment,
+                bookingRefundsEnabled,
+              );
+              const holdExpiryTimeLabel =
+                booking.status === 'PENDING_PAYMENT'
+                  ? formatHoldExpiryTimeIst(booking.holdExpiresAt)
+                  : null;
               const isBusy = busyBookingId === booking.id;
+              const isTrackCheckIn = booking.activity_mode === 'TRACK_CHECKIN';
+              const trackSessionLabel = isTrackCheckIn
+                ? getTrackVisitSessionLabel(booking.start_time_formatted)
+                : null;
               const concession = Number(booking.pricing_breakdown?.concession_discount ?? 0);
-              const courtMode = formatCourtMode(booking.court_partition, booking.facility?.code);
+              const courtMode = formatCourtMode(
+                booking.court_partition,
+                booking.facility?.code,
+                booking.activity_mode,
+              );
+              const displayVenueTitle = isTrackCheckIn
+                ? SYNTHETIC_TRACK_DISPLAY_NAME
+                : (booking.facility?.name ?? 'Sports Facility');
+              const bookAgainTo = isTrackCheckIn
+                ? '/bookings?venue=FOOTBALL_GROUND&mode=WALKING_TRACK'
+                : `/bookings?venue=${encodeURIComponent(
+                    booking.facility?.code ?? 'POLICE_TURF',
+                  )}&partition=${encodeURIComponent(
+                    booking.court_partition,
+                  )}&preferredTime=${encodeURIComponent(booking.start_time_formatted)}`;
 
               return (
                 <div
@@ -482,22 +655,55 @@ export default function MyBookingsPage() {
                       >
                         {pill.label}
                       </span>
-                      {concession > 0 && (
+                      {holdExpiryTimeLabel && (
+                        <span
+                          title={`Hold expires at ${holdExpiryTimeLabel} IST`}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50/90 border border-amber-200/80 text-amber-800 text-[11px] font-semibold tabular-nums"
+                        >
+                          <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                          {`Hold expires at ${holdExpiryTimeLabel}`}
+                        </span>
+                      )}
+                      {concession > 0 && !isTrackCheckIn && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
                           <ShieldCheck className="w-3 h-3" />
-                          {t('Govt / Police Concession', 'സർക്കാർ / പോലീസ് ഇളവ്')}
+                          {t('Govt / Police Concession')}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                       <h3 className="font-display text-[17.5px] font-bold text-[#0F172A] flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-[#165DF5] shrink-0" />
-                        <span>{booking.facility?.name ?? 'Sports Facility'}</span>
+                        {isTrackCheckIn ? (
+                          <Footprints className="w-4 h-4 text-sky-600 shrink-0" />
+                        ) : (
+                          <Building2 className="w-4 h-4 text-[#165DF5] shrink-0" />
+                        )}
+                        <span>{displayVenueTitle}</span>
                       </h3>
-                      <span className="text-[13px] font-semibold text-[#165DF5] bg-[#165DF5]/10 px-2.5 py-0.5 rounded-full">
-                        {courtMode}
-                      </span>
+                      {isTrackCheckIn ? (
+                        <>
+                          <span className="text-[12px] font-semibold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-full">
+                            {t('Track Pass Visit')}
+                          </span>
+                          {trackSessionLabel && (
+                            <span className="text-[12px] font-semibold text-[#475569] bg-slate-100 border border-slate-200/80 px-2.5 py-0.5 rounded-full">
+                              {trackSessionLabel}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[13px] font-semibold text-[#165DF5] bg-[#165DF5]/10 px-2.5 py-0.5 rounded-full">
+                            {courtMode}
+                          </span>
+                          {booking.pricing_tier_label && (
+                            <span className="text-[11.5px] font-semibold text-[#0F50DC] bg-[#EFF5FF] border border-[#DCE8FE] px-2 py-0.5 rounded-full">
+                              {booking.pricing_tier_label}
+                            </span>
+                          )}
+                        </>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#475569]">
@@ -510,27 +716,45 @@ export default function MyBookingsPage() {
                         {formatTime12h(booking.start_time_formatted)} –{' '}
                         {formatTime12h(booking.end_time_formatted)}
                       </span>
-                      {booking.receipt?.receipt_no && (
-                        <span className="font-mono text-[12px] text-[#64748B]">
-                          Receipt: {booking.receipt.receipt_no}
-                        </span>
-                      )}
+                      {booking.receipt?.receipt_no &&
+                        booking.receipt.receipt_no !== booking.booking_code && (
+                          <span className="font-mono text-[12px] text-[#64748B]">
+                            Receipt: {booking.receipt.receipt_no}
+                          </span>
+                        )}
                     </div>
+
+                    <GatewayReferenceStrip
+                      gatewayPaymentId={effectiveGatewayPaymentId}
+                      gatewayRefundId={effectiveGatewayRefundId}
+                      refundStatus={effectiveRefundStatus}
+                      refundedAmount={effectiveRefundedAmount}
+                      compact
+                    />
                   </div>
 
                   {/* Right Side: Fee & Actions */}
-                  <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-200/75 shrink-0">
+                  <div className="w-full lg:w-auto flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-200/75 shrink-0">
                     <div className="lg:text-right">
-                      <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B]">
-                        {booking.status === 'PENDING_PAYMENT'
-                          ? t('Total Payable', 'അടയ്‌ക്കേണ്ട തുക')
-                          : t('Total Paid', 'അടച്ച തുക')}
-                      </span>
-                      <p className="font-display text-[21px] font-extrabold text-[#165DF5] tabular-nums leading-tight">
-                        {formatInr(
-                          booking.pricing_breakdown?.final_total_paid ?? booking.total_amount,
-                        )}
-                      </p>
+                      {isTrackCheckIn ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[12.5px] font-bold">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>{t('Included in Pass')}</span>
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B]">
+                            {showTotalPayable
+                              ? t('Total Payable')
+                              : t('Total Paid')}
+                          </span>
+                          <p className="font-display text-[21px] font-extrabold text-[#165DF5] tabular-nums leading-tight">
+                            {formatInr(
+                              booking.pricing_breakdown?.final_total_paid ?? booking.total_amount,
+                            )}
+                          </p>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -546,8 +770,18 @@ export default function MyBookingsPage() {
                           ) : (
                             <CreditCard className="w-3.5 h-3.5" />
                           )}
-                          <span>{t('Pay Now', 'ഇപ്പോൾ അടയ്ക്കുക')}</span>
+                          <span>{t('Pay Now')}</span>
                         </button>
+                      )}
+
+                      {booking.status === 'CONFIRMED' && (isTrackCheckIn || booking.facility?.code) && (
+                        <Link
+                          to={bookAgainTo}
+                          className="h-9 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/90 hover:border-[#165DF5]/45 text-[#334155] hover:text-[#165DF5] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>{t('Book Again')}</span>
+                        </Link>
                       )}
 
                       <button
@@ -556,7 +790,7 @@ export default function MyBookingsPage() {
                         className="h-9 px-3.5 rounded-xl bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
                       >
                         <ReceiptText className="w-3.5 h-3.5" />
-                        <span>{t('View Receipt', 'രസീത് കാണുക')}</span>
+                        <span>{t('View Receipt')}</span>
                       </button>
 
                       <Link
@@ -567,7 +801,9 @@ export default function MyBookingsPage() {
                         <ExternalLink className="w-3.5 h-3.5" />
                       </Link>
 
-                      {booking.can_cancel && (
+                      {(bookingRefundsEnabled
+                        ? booking.can_cancel
+                        : booking.status === 'PENDING_PAYMENT') && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -575,7 +811,7 @@ export default function MyBookingsPage() {
                           className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-700 text-[12.5px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>{t('Cancel', 'റദ്ദാക്കുക')}</span>
+                          <span>{t('Cancel')}</span>
                         </button>
                       )}
                     </div>
@@ -584,55 +820,39 @@ export default function MyBookingsPage() {
               );
             })}
           </div>
+          <PaginationControls
+            currentPage={safePage}
+            totalPages={totalPages}
+            totalItems={filteredBookings.length}
+            pageSize={PAGE_SIZE}
+            itemLabel={t('bookings')}
+            onPageChange={setCurrentPage}
+            className="mt-1"
+          />
+          </>
         )}
       </div>
 
-      {/* Slide-Over Receipt Detail Drawer */}
-      {selectedReceipt && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Booking Confirmation & Fee Receipt"
-          className="fixed inset-0 z-[70] flex justify-end bg-slate-900/50 backdrop-blur-sm print:static print:bg-transparent print:backdrop-blur-none"
-          onClick={() => setSelectedReceipt(null)}
-        >
-          <div
-            className="relative w-full max-w-[660px] h-full overflow-y-auto bg-[#F7F9FC] p-4 sm:p-6 shadow-2xl print:max-w-none print:h-auto print:overflow-visible print:bg-white print:p-0 print:shadow-none"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="print:hidden flex items-center justify-between mb-4">
-              <span className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#64748B]">
-                {t('Receipt Details', 'രസീത് വിവരങ്ങൾ')}
-              </span>
-              <button
-                type="button"
-                aria-label="Close receipt drawer"
-                onClick={() => setSelectedReceipt(null)}
-                className="w-9 h-9 rounded-full bg-white border border-slate-200 hover:bg-slate-100 text-[#475569] flex items-center justify-center transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* Top-Level Portal Slide-Over Receipt Drawer (renders above PublicLayout navbar) */}
+      <BookingReceiptDrawer
+        receipt={selectedReceipt}
+        onClose={handleCloseReceipt}
+        onActionToast={showToast}
+      />
+
+      {/* Portal Toast (renders above both page content and open receipt drawer) */}
+      {toastMessage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="print:hidden fixed bottom-5 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-[110] bookings-toast-enter">
+            <div className="flex items-center gap-2.5 px-4 py-3 rounded-[14px] bg-[#0F172A] text-white border border-white/10 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.45)] sm:max-w-md">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="text-[13px] font-medium leading-snug">{toastMessage}</span>
             </div>
-
-            <BookingReceiptCard
-              receipt={selectedReceipt}
-              compact
-              showNavLinks={false}
-              onActionToast={showToast}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Toast */}
-      {toastMessage && (
-        <div className="print:hidden fixed bottom-6 right-6 z-[80] bookings-toast-enter">
-          <div className="flex items-center gap-2.5 px-4 py-3 rounded-[14px] bg-[#0F172A] text-white border border-white/10 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.45)] max-w-md">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="text-[13px] font-medium leading-snug">{toastMessage}</span>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
+      <RazorpayVerifyingOverlay open={verifyingPayment} />
     </div>
   );
 }

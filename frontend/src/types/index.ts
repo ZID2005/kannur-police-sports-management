@@ -3,7 +3,7 @@
  * Page-specific types live in `src/types/<area>.ts` and are re-exported here.
  */
 
-export type Language = 'EN' | 'ML';
+export type Language = 'EN';
 
 export type UserRole = 'PUBLIC_USER' | 'STAFF' | 'OFFICER_ADMIN';
 

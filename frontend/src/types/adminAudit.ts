@@ -29,6 +29,31 @@ export interface AuditMetadataBadge {
   tone: 'neutral' | 'primary' | 'amber' | 'emerald' | 'error';
 }
 
+export interface AuditTariffDiffItem {
+  bookingType: string;
+  oldPublicBaseFee: number | null;
+  newPublicBaseFee: number | null;
+  oldGovtRate: number | null;
+  newGovtRate: number | null;
+  oldGstPercent: number | null;
+  newGstPercent: number | null;
+}
+
+export interface AuditSlotPricingDiffItem {
+  slotId: string;
+  windowLabel: string;
+  oldTierLabel: string | null;
+  newTierLabel: string | null;
+  oldPublicRate: number;
+  newPublicRate: number;
+  oldGovtRate: number;
+  newGovtRate: number;
+  oldHalfPublicRate: number | null;
+  newHalfPublicRate: number | null;
+  oldHalfGovtRate: number | null;
+  newHalfGovtRate: number | null;
+}
+
 export interface AuditLogEntry {
   id: string;
   isoTimestamp: string;
@@ -51,5 +76,8 @@ export interface AuditLogEntry {
   targetRefId: string;
   targetLabel: string;
   reason: string;
+  revisionReason?: string | null;
+  tariffDiffs?: AuditTariffDiffItem[];
+  slotPricingDiffs?: AuditSlotPricingDiffItem[];
   metaBadges: AuditMetadataBadge[];
 }

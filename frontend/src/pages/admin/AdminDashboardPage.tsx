@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ApiError,
   adminApi,
@@ -10,10 +10,16 @@ import {
 } from '@/api/client';
 import '@/styles/adminOps.css';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PaginationControls } from '@/components/ui/Pagination';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { AdminToast, type AdminToastTone } from '@/components/admin/AdminToast';
+import { OfficerApprovalsPanel } from '@/components/admin/OfficerApprovalsPanel';
 import { StatCard } from '@/components/admin/StatCard';
 import { useAuth } from '@/context/AuthContext';
+import { useFeatures } from '@/context/FeaturesContext';
 import { currentStaff } from '@/data/mockData';
+import { formatIstDate } from '@/utils/istDate';
 
 const FACILITY_SHORT_NAMES: Record<string, string> = {
   SYNTHETIC_TRACK: 'Synthetic Track',
@@ -62,6 +68,16 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+function formatCurrencyInr(rawAmount?: string | number | null): string {
+  const val = Number(rawAmount || 0);
+  const safeVal = Number.isFinite(val) ? val : 0;
+  const hasFraction = Math.abs(safeVal % 1) > 0.001;
+  return `₹${safeVal.toLocaleString('en-IN', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 function formatRelativeSignup(isoString: string): string {
   const diffMs = Date.now() - new Date(isoString).getTime();
   if (!Number.isFinite(diffMs) || diffMs < 0) return 'Just now';
@@ -70,13 +86,10 @@ function formatRelativeSignup(isoString: string): string {
   if (diffMins < 60) return `${diffMins}m ago`;
   const diffHours = Math.floor(diffMins / 60);
   if (diffHours < 24) return `${diffHours}h ago`;
-  return new Date(isoString).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-  });
+  return formatIstDate(isoString, { day: '2-digit', month: 'short' });
 }
 
-function getBookingStatusBadge(status: BackendSlotBookingStatus) {
+function getBookingStatusBadge(status: BackendSlotBookingStatus, bookingRefundsEnabled = true) {
   switch (status) {
     case 'CONFIRMED':
       return {
@@ -97,6 +110,13 @@ function getBookingStatusBadge(status: BackendSlotBookingStatus) {
         dotClass: 'bg-rose-500',
       };
     case 'REFUNDED':
+      if (!bookingRefundsEnabled) {
+        return {
+          label: 'Cancelled',
+          className: 'bg-rose-50 text-rose-700 border border-rose-200/80',
+          dotClass: 'bg-rose-500',
+        };
+      }
       return {
         label: 'Refunded',
         className: 'bg-slate-100 text-slate-600 border border-slate-200/80',
@@ -105,176 +125,59 @@ function getBookingStatusBadge(status: BackendSlotBookingStatus) {
   }
 }
 
-const FALLBACK_OVERVIEW: ApiAdminDashboardOverview = {
-  date: new Date().toISOString().slice(0, 10),
-  kpis: {
-    total_registered_members: 6,
-    active_members_count: 6,
-    public_members_count: 4,
-    govt_members_count: 2,
-    todays_confirmed_bookings: 5,
-    todays_total_bookings: 6,
-    active_facilities_count: 4,
-    bookable_courts_count: 3,
-    slot_utilization_rate: 12,
-    todays_booked_slots_count: 6,
-    todays_total_slots_count: 51,
-    monthly_revenue: '6726.00',
-    facility_bookings_breakdown: [
-      { facility_code: 'POLICE_TURF', facility_name: 'Police Turf', confirmed_count: 2 },
-      { facility_code: 'FOOTBALL_GROUND', facility_name: 'Football Ground', confirmed_count: 1 },
-      { facility_code: 'BADMINTON_COURT', facility_name: 'Badminton Court', confirmed_count: 2 },
-    ],
-  },
-  todays_bookings: [
-    {
-      id: 'bk-1',
-      booking_code: 'KCP-SLT-2026-3003',
-      member_name: 'SI Anandakrishnan M.',
-      member_username: 'si_anand',
-      member_role: 'GOVT_PERSONNEL',
-      facility_code: 'FOOTBALL_GROUND',
-      facility_name: 'Kannur Police Parade & Natural Turf Football Ground',
-      booking_date: new Date().toISOString().slice(0, 10),
-      start_time: '06:00',
-      end_time: '07:00',
-      court_partition: 'FULL',
-      total_amount: '1416.00',
-      status: 'CONFIRMED',
-    },
-    {
-      id: 'bk-2',
-      booking_code: 'KCP-SLT-2026-3004',
-      member_name: 'Kavya S. Nair',
-      member_username: 'kavya_nair',
-      member_role: 'PUBLIC',
-      facility_code: 'BADMINTON_COURT',
-      facility_name: 'Kannur Police Indoor Wooden Badminton Court Complex',
-      booking_date: new Date().toISOString().slice(0, 10),
-      start_time: '08:00',
-      end_time: '09:00',
-      court_partition: 'FULL',
-      total_amount: '472.00',
-      status: 'CONFIRMED',
-    },
-    {
-      id: 'bk-3',
-      booking_code: 'KCP-SLT-2026-3005',
-      member_name: 'Arjun Menon',
-      member_username: 'arjun_menon',
-      member_role: 'PUBLIC',
-      facility_code: 'POLICE_TURF',
-      facility_name: 'Kannur Police Floodlit Artificial Football Turf (7s / Dual 5s)',
-      booking_date: new Date().toISOString().slice(0, 10),
-      start_time: '17:00',
-      end_time: '18:00',
-      court_partition: 'FULL',
-      total_amount: '1652.00',
-      status: 'CONFIRMED',
-    },
-    {
-      id: 'bk-4',
-      booking_code: 'KCP-SLT-2026-3001',
-      member_name: 'Priya Mohan',
-      member_username: 'priya_mohan',
-      member_role: 'PUBLIC',
-      facility_code: 'POLICE_TURF',
-      facility_name: 'Kannur Police Floodlit Artificial Football Turf (7s / Dual 5s)',
-      booking_date: new Date().toISOString().slice(0, 10),
-      start_time: '18:00',
-      end_time: '19:00',
-      court_partition: 'HALF_A',
-      total_amount: '944.00',
-      status: 'CONFIRMED',
-    },
-    {
-      id: 'bk-5',
-      booking_code: 'KCP-SLT-2026-3006',
-      member_name: 'Deepak Rajendran',
-      member_username: 'deepak_raj',
-      member_role: 'PUBLIC',
-      facility_code: 'BADMINTON_COURT',
-      facility_name: 'Kannur Police Indoor Wooden Badminton Court Complex',
-      booking_date: new Date().toISOString().slice(0, 10),
-      start_time: '19:00',
-      end_time: '20:00',
-      court_partition: 'FULL',
-      total_amount: '472.00',
-      status: 'CONFIRMED',
-    },
-  ],
-  recent_member_signups: [
-    {
-      id: 'u-1',
-      username: 'kavya_nair',
-      full_name: 'Kavya S. Nair',
-      email: 'kavya.nair@example.org',
-      role: 'PUBLIC',
-      account_status: 'ACTIVE',
-      created_at: new Date(Date.now() - 25 * 60000).toISOString(),
-    },
-    {
-      id: 'u-2',
-      username: 'deepak_raj',
-      full_name: 'Deepak Rajendran',
-      email: 'deepak.raj@example.org',
-      role: 'PUBLIC',
-      account_status: 'ACTIVE',
-      created_at: new Date(Date.now() - 90 * 60000).toISOString(),
-    },
-    {
-      id: 'u-3',
-      username: 'cpo_rahul',
-      full_name: 'CPO Rahul Vijayan',
-      email: 'rahul.v@kerala.gov.in',
-      role: 'GOVT_PERSONNEL',
-      account_status: 'ACTIVE',
-      created_at: new Date(Date.now() - 5 * 3600000).toISOString(),
-    },
-    {
-      id: 'u-4',
-      username: 'arjun_menon',
-      full_name: 'Arjun Menon',
-      email: 'arjun.menon@example.org',
-      role: 'PUBLIC',
-      account_status: 'ACTIVE',
-      created_at: new Date(Date.now() - 18 * 3600000).toISOString(),
-    },
-    {
-      id: 'u-5',
-      username: 'si_anand',
-      full_name: 'SI Anandakrishnan M.',
-      email: 'si.anand@kerala.gov.in',
-      role: 'GOVT_PERSONNEL',
-      account_status: 'ACTIVE',
-      created_at: new Date(Date.now() - 48 * 3600000).toISOString(),
-    },
-  ],
-};
-
 export default function AdminDashboardPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
+  const { bookingRefundsEnabled } = useFeatures();
 
-  const [overview, setOverview] = useState<ApiAdminDashboardOverview>(FALLBACK_OVERVIEW);
+  const activeTab: 'overview' | 'approvals' =
+    searchParams.get('tab') === 'approvals' ? 'approvals' : 'overview';
+
+  const [overview, setOverview] = useState<ApiAdminDashboardOverview | null>(null);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [facilityFilter, setFacilityFilter] = useState<string>('ALL');
+  const [bookingsPage, setBookingsPage] = useState(1);
   const [refreshing, setRefreshing] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: AdminToastTone } | null>(null);
+
+  const setDashboardTab = (tab: 'overview' | 'approvals') => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (tab === 'approvals') {
+      nextParams.set('tab', 'approvals');
+    } else {
+      nextParams.delete('tab');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const loadDashboardData = useCallback(async () => {
     setRefreshing(true);
+    setLoadError(null);
     try {
-      const data = await adminApi.getDashboardOverview();
-      setOverview(data);
+      const [overviewData, approvalsSummary] = await Promise.all([
+        adminApi.getDashboardOverview(),
+        adminApi.listApprovals({ status: 'PENDING' }).catch(() => null),
+      ]);
+      setOverview(overviewData);
+      if (approvalsSummary) {
+        setPendingApprovalsCount(approvalsSummary.pendingCount);
+      } else if (typeof overviewData.kpis.pending_officer_approvals_count === 'number') {
+        setPendingApprovalsCount(overviewData.kpis.pending_officer_approvals_count);
+      }
     } catch (error) {
-      setToastMessage(
+      const msg =
         error instanceof ApiError
           ? error.message
-          : 'Displaying cached overview metrics while connecting to live server.'
-      );
+          : 'Unable to fetch live dashboard overview metrics from server.';
+      setLoadError(msg);
+      setToast({ message: msg, tone: 'error' });
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
   }, []);
 
@@ -282,12 +185,14 @@ export default function AdminDashboardPage() {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  const { kpis, todays_bookings: todaysBookings, recent_member_signups: recentSignups } = overview;
+  const kpis = overview?.kpis;
+  const todaysBookings = overview?.todays_bookings ?? [];
+  const recentSignups = overview?.recent_member_signups ?? [];
 
   const facilityFilterOptions = useMemo(() => {
     const map = new Map<string, string>();
     map.set('ALL', 'All Venues');
-    kpis.facility_bookings_breakdown.forEach((item) => {
+    kpis?.facility_bookings_breakdown.forEach((item) => {
       map.set(
         item.facility_code,
         FACILITY_SHORT_NAMES[item.facility_code] ?? item.facility_name
@@ -299,11 +204,14 @@ export default function AdminDashboardPage() {
       }
     });
     return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
-  }, [kpis.facility_bookings_breakdown, todaysBookings]);
+  }, [kpis?.facility_bookings_breakdown, todaysBookings]);
 
-  const totalFacilitiesCount = kpis.total_facilities_count ?? kpis.active_facilities_count;
-  const offlineCount =
-    (kpis.maintenance_facilities_count ?? 0) + (kpis.closed_facilities_count ?? 0);
+  const totalFacilitiesCount = kpis
+    ? kpis.total_facilities_count ?? kpis.active_facilities_count
+    : 0;
+  const offlineCount = kpis
+    ? (kpis.maintenance_facilities_count ?? 0) + (kpis.closed_facilities_count ?? 0)
+    : 0;
 
   const filteredBookings = useMemo<ApiAdminBookingItem[]>(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -322,33 +230,102 @@ export default function AdminDashboardPage() {
     });
   }, [todaysBookings, facilityFilter, searchQuery]);
 
-  const todayFormatted = useMemo(() => {
-    const parsed = new Date(`${overview.date}T00:00:00`);
-    if (Number.isNaN(parsed.getTime())) {
-      return new Date().toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-      });
-    }
-    return parsed.toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
-  }, [overview.date]);
+  const TODAYS_BOOKINGS_PAGE_SIZE = 10;
+  const bookingsTotalPages = Math.max(
+    1,
+    Math.ceil(filteredBookings.length / TODAYS_BOOKINGS_PAGE_SIZE)
+  );
+  const safeBookingsPage = Math.min(bookingsPage, bookingsTotalPages);
+  const paginatedBookings = useMemo(
+    () =>
+      filteredBookings.slice(
+        (safeBookingsPage - 1) * TODAYS_BOOKINGS_PAGE_SIZE,
+        safeBookingsPage * TODAYS_BOOKINGS_PAGE_SIZE
+      ),
+    [filteredBookings, safeBookingsPage]
+  );
 
-  const monthlyRevenueFormatted = useMemo(() => {
-    const val = Number(kpis.monthly_revenue || 0);
-    const safeVal = Number.isFinite(val) ? val : 0;
-    const hasFraction = Math.abs(safeVal % 1) > 0.001;
-    return `₹${safeVal.toLocaleString('en-IN', {
-      minimumFractionDigits: hasFraction ? 2 : 0,
-      maximumFractionDigits: 2,
-    })}`;
-  }, [kpis.monthly_revenue]);
+  const todayFormatted = useMemo(() => {
+    return formatIstDate(
+      overview?.date ?? new Date(),
+      { day: '2-digit', month: 'short', year: 'numeric' },
+      formatIstDate(new Date())
+    );
+  }, [overview?.date]);
+
+  const monthlyRevenueFormatted = useMemo(
+    () => formatCurrencyInr(kpis?.monthly_revenue),
+    [kpis?.monthly_revenue]
+  );
+  const totalRevenueFormatted = useMemo(
+    () => formatCurrencyInr(kpis?.total_revenue ?? kpis?.monthly_revenue),
+    [kpis?.total_revenue, kpis?.monthly_revenue]
+  );
+  const todaysRevenueFormatted = useMemo(
+    () => formatCurrencyInr(kpis?.todays_revenue ?? 0),
+    [kpis?.todays_revenue]
+  );
+  const activeTrackPassesCount = kpis?.active_track_passes ?? 0;
 
   const visibleSignups: ApiAdminMemberSignup[] = recentSignups.slice(0, 6);
+
+  if (initialLoading) {
+    return (
+      <PageLoader
+        kind="wave"
+        caption="Loading Sports Facilities Command Dashboard..."
+      />
+    );
+  }
+
+  if (!overview || !kpis) {
+    return (
+      <div className="relative flex flex-col w-full overflow-x-hidden">
+        <div className="relative w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-7 lg:py-9 flex flex-col gap-7">
+          <AdminPageHeader
+            shiftBadge={`Operations Overview • ${todayFormatted}`}
+            officerLabel={
+              user ? `${user.full_name} (@${user.username})` : currentStaff.name
+            }
+            title="Sports Facilities Command Dashboard"
+            groundsBadge="Kannur Armed Reserve Police Grounds"
+            subtitle="Live overview of registered members, daily court schedules, operational venues, and real-time slot utilization."
+          />
+
+          <div
+            role="alert"
+            className="rounded-[24px] bg-white border border-rose-200 shadow-sm p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5"
+          >
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                <MaterialIcon name="error_outline" className="text-[26px]" />
+              </div>
+              <div>
+                <h2 className="font-display text-[18px] font-bold text-[#0F172A]">
+                  Unable to Load Dashboard Data
+                </h2>
+                <p className="text-[13.5px] text-[#475569] mt-1 max-w-xl">
+                  {loadError || 'The backend API could not be reached. Please try again.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={loadDashboardData}
+              disabled={refreshing}
+              className="admin-btn-primary px-5 py-2.5 inline-flex items-center gap-2 shrink-0"
+            >
+              <MaterialIcon
+                name="refresh"
+                className={`text-[18px] ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span>{refreshing ? 'Retrying...' : 'Retry'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex flex-col w-full overflow-x-hidden">
@@ -364,26 +341,6 @@ export default function AdminDashboardPage() {
 
       {/* Main Executive Canvas */}
       <div className="relative w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-7 lg:py-9 flex flex-col gap-7">
-        {/* Dismissible Status Notice */}
-        {toastMessage && (
-          <div
-            role="status"
-            className="admin-animate-enter flex items-center justify-between gap-4 px-5 py-3.5 rounded-2xl bg-blue-50 text-[#0F172A] border border-blue-200/80 shadow-xs"
-          >
-            <div className="flex items-center gap-2.5 text-[13.5px] font-semibold">
-              <MaterialIcon name="info" className="text-[19px] text-[#165DF5]" filled />
-              <span>{toastMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              className="p-1 rounded-lg hover:bg-blue-100/70 text-[#475569] transition-colors"
-              aria-label="Dismiss notification"
-            >
-              <MaterialIcon name="close" className="text-[18px]" />
-            </button>
-          </div>
-        )}
 
         {/* 1. Structured Header & Balanced Single-Row Action Bar */}
         <AdminPageHeader
@@ -440,6 +397,69 @@ export default function AdminDashboardPage() {
           }
         />
 
+        {/* Dashboard View Switcher: Operations Overview | Officer Approvals (with live pending badge) */}
+        <div
+          role="tablist"
+          aria-label="Admin dashboard sections"
+          className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 shadow-[0_6px_20px_-8px_rgba(15,23,42,0.08)] self-start"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            onClick={() => setDashboardTab('overview')}
+            className={`px-4 py-2 rounded-xl text-[13.5px] font-semibold inline-flex items-center gap-2 transition-all duration-150 ${
+              activeTab === 'overview'
+                ? 'bg-[#165DF5] text-white shadow-sm'
+                : 'text-[#475569] hover:text-[#0F172A] hover:bg-slate-100/80'
+            }`}
+          >
+            <MaterialIcon name="dashboard" className="text-[18px]" />
+            <span>Operations Overview</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'approvals'}
+            onClick={() => setDashboardTab('approvals')}
+            className={`px-4 py-2 rounded-xl text-[13.5px] font-semibold inline-flex items-center gap-2 transition-all duration-150 ${
+              activeTab === 'approvals'
+                ? 'bg-[#165DF5] text-white shadow-sm'
+                : 'text-[#475569] hover:text-[#0F172A] hover:bg-slate-100/80'
+            }`}
+          >
+            <MaterialIcon name="verified_user" className="text-[18px]" />
+            <span>Officer Approvals</span>
+            <span
+              className={`min-w-[22px] h-[22px] px-1.5 rounded-full text-[11.5px] font-bold inline-flex items-center justify-center tabular-nums transition-colors ${
+                activeTab === 'approvals'
+                  ? 'bg-white/25 text-white'
+                  : pendingApprovalsCount > 0
+                    ? 'bg-amber-500 text-white shadow-xs'
+                    : 'bg-slate-200/90 text-[#475569]'
+              }`}
+            >
+              {pendingApprovalsCount}
+            </span>
+          </button>
+        </div>
+
+        {activeTab === 'approvals' ? (
+          <OfficerApprovalsPanel
+            onPendingCountChange={(nextCount) => {
+              setPendingApprovalsCount(nextCount);
+            }}
+            onActionSuccess={(msg) => {
+              setToast({ message: msg, tone: 'success' });
+              void adminApi
+                .getDashboardOverview()
+                .then((data) => setOverview(data))
+                .catch(() => undefined);
+            }}
+          />
+        ) : (
+          <>
         {/* 2. Top KPI Metric Row — 4 Equal-Width Staggered Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 items-stretch">
           {/* Card 1: Total Registered Members */}
@@ -590,6 +610,68 @@ export default function AdminDashboardPage() {
           </StatCard>
         </div>
 
+        {/* 2B. Compact Revenue & Track Pass Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Link
+            to="/admin/payments"
+            className="group flex items-center justify-between gap-3 rounded-2xl bg-white/90 border border-slate-200/80 px-5 py-4 shadow-xs hover:border-[#165DF5]/40 transition-colors"
+          >
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                Monthly Revenue (IST)
+              </p>
+              <p className="font-display text-[22px] font-extrabold text-[#0F172A] tabular-nums mt-0.5">
+                {monthlyRevenueFormatted}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+              <MaterialIcon name="payments" className="text-[20px]" />
+            </div>
+          </Link>
+
+          <Link
+            to="/admin/payments"
+            className="group flex items-center justify-between gap-3 rounded-2xl bg-white/90 border border-slate-200/80 px-5 py-4 shadow-xs hover:border-[#165DF5]/40 transition-colors"
+          >
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                Total Revenue (All-Time)
+              </p>
+              <div className="flex flex-wrap items-baseline gap-2 mt-0.5">
+                <span className="font-display text-[22px] font-extrabold text-[#0F172A] tabular-nums">
+                  {totalRevenueFormatted}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200/80 text-[#0F50DC] text-[11px] font-bold tabular-nums">
+                  Today: {todaysRevenueFormatted}
+                </span>
+              </div>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200/80 text-[#165DF5] flex items-center justify-center shrink-0">
+              <MaterialIcon name="account_balance" className="text-[20px]" />
+            </div>
+          </Link>
+
+          <Link
+            to="/admin/members"
+            className="group flex items-center justify-between gap-3 rounded-2xl bg-white/90 border border-slate-200/80 px-5 py-4 shadow-xs hover:border-[#165DF5]/40 transition-colors"
+          >
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                Active Track Passes
+              </p>
+              <p className="font-display text-[22px] font-extrabold text-[#0F172A] tabular-nums mt-0.5">
+                {activeTrackPassesCount}
+                <span className="text-[12.5px] font-medium text-[#64748B] ml-2">
+                  Valid 400m Track
+                </span>
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200/80 text-indigo-700 flex items-center justify-center shrink-0">
+              <MaterialIcon name="directions_run" className="text-[20px]" />
+            </div>
+          </Link>
+        </div>
+
         {/* 3. Main Operations Grid: Left Primary Schedule Table + Right Recent Signups */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
           {/* LEFT PANEL: Today's Bookings & Schedule */}
@@ -633,7 +715,10 @@ export default function AdminDashboardPage() {
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setBookingsPage(1);
+                    }}
                     placeholder="Search member, venue, or booking code..."
                     className="w-full h-10 pl-10 pr-4 rounded-xl bg-slate-50/90 border border-slate-200/90 text-[13.5px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#165DF5] focus:ring-4 focus:ring-[#165DF5]/10 transition-all"
                   />
@@ -646,7 +731,10 @@ export default function AdminDashboardPage() {
                       <button
                         key={chip.id}
                         type="button"
-                        onClick={() => setFacilityFilter(chip.id)}
+                        onClick={() => {
+                          setFacilityFilter(chip.id);
+                          setBookingsPage(1);
+                        }}
                         className={
                           active
                             ? 'px-3 py-1.5 rounded-lg bg-[#165DF5] text-white text-[12.5px] font-semibold whitespace-nowrap shadow-xs transition-all duration-150'
@@ -680,9 +768,9 @@ export default function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredBookings.length > 0 ? (
-                      filteredBookings.map((booking, idx) => {
-                        const badge = getBookingStatusBadge(booking.status);
+                    {paginatedBookings.length > 0 ? (
+                      paginatedBookings.map((booking, idx) => {
+                        const badge = getBookingStatusBadge(booking.status, bookingRefundsEnabled);
                         const isGovt = booking.member_role === 'GOVT_PERSONNEL';
                         const conciseVenue =
                           FACILITY_TABLE_DISPLAY_NAMES[booking.facility_code] ??
@@ -767,12 +855,29 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
+            <PaginationControls
+              currentPage={safeBookingsPage}
+              totalPages={bookingsTotalPages}
+              totalItems={filteredBookings.length}
+              pageSize={TODAYS_BOOKINGS_PAGE_SIZE}
+              itemLabel="bookings today"
+              onPageChange={setBookingsPage}
+              className="border-t-slate-100"
+            />
+
             {/* Table Footer */}
             <div className="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 text-[13px] text-[#64748B]">
-              <span className="tabular-nums">
-                Showing <strong className="text-[#0F172A]">{filteredBookings.length}</strong> of{' '}
-                <strong className="text-[#0F172A]">{todaysBookings.length}</strong> bookings today
-              </span>
+              {bookingsTotalPages <= 1 ? (
+                <span className="tabular-nums">
+                  Showing <strong className="text-[#0F172A]">{filteredBookings.length}</strong> of{' '}
+                  <strong className="text-[#0F172A]">{todaysBookings.length}</strong> bookings today
+                </span>
+              ) : (
+                <span className="tabular-nums">
+                  <strong className="text-[#0F172A]">{filteredBookings.length}</strong> matching ·{' '}
+                  <strong className="text-[#0F172A]">{todaysBookings.length}</strong> total today
+                </span>
+              )}
 
               <div className="flex items-center gap-3.5">
                 <Link
@@ -833,11 +938,13 @@ export default function AdminDashboardPage() {
                 {visibleSignups.length > 0 ? (
                   visibleSignups.map((member, idx) => {
                     const isGovt = member.role === 'GOVT_PERSONNEL';
-                    const isActive = member.account_status === 'ACTIVE';
+                    const isPenPending = member.govtVerificationStatus === 'PENDING';
+                    const isPenDeclined = member.govtVerificationStatus === 'DECLINED';
+                    const isActive = member.account_status === 'ACTIVE' && !isPenPending && !isPenDeclined;
                     return (
                       <Link
                         key={member.id}
-                        to="/admin/members"
+                        to={isPenPending || isPenDeclined ? '/admin/dashboard?tab=approvals' : '/admin/members'}
                         style={{ animationDelay: `${Math.min(idx * 50, 300)}ms` }}
                         className="admin-row-enter admin-signup-item p-3.5 rounded-2xl bg-slate-50/85 border border-slate-200/65 flex items-center justify-between gap-3"
                       >
@@ -877,17 +984,33 @@ export default function AdminDashboardPage() {
 
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold shrink-0 ${
-                            isActive
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            isPenPending
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200/80'
+                              : isPenDeclined
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200/80'
+                                : isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
-                              isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                              isPenPending
+                                ? 'bg-amber-500'
+                                : isPenDeclined
+                                  ? 'bg-rose-500'
+                                  : isActive
+                                    ? 'bg-emerald-500'
+                                    : 'bg-slate-400'
                             }`}
                           />
-                          {isActive ? 'Active' : member.account_status}
+                          {isPenPending
+                            ? 'PEN Pending'
+                            : isPenDeclined
+                              ? 'PEN Declined'
+                              : isActive
+                                ? 'Active'
+                                : member.account_status}
                         </span>
                       </Link>
                     );
@@ -918,7 +1041,15 @@ export default function AdminDashboardPage() {
             </div>
           </section>
         </div>
+          </>
+        )}
       </div>
+
+      <AdminToast
+        message={toast?.message ?? null}
+        tone={toast?.tone}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 }

@@ -39,6 +39,7 @@ export const adminNav: NavItem[] = [
   { label: 'Facilities & Slots', to: '/admin/facilities', icon: 'stadium' },
   { label: 'Bookings', to: '/admin/bookings', icon: 'calendar_month' },
   { label: 'Members', to: '/admin/members', icon: 'group' },
+  { label: 'Gate Verify', to: '/admin/verify-pass', icon: 'qr_code_scanner' },
   { label: 'Payments', to: '/admin/payments', icon: 'payments' },
   { label: 'Audit Log', to: '/admin/audit-log', icon: 'history' },
 ];

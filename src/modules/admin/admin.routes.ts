@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { UserRole } from '@prisma/client';
 import { authenticate, requireRole } from '../../middleware/auth.middleware';
+import { adminActionLimiter } from '../../middleware/rateLimit';
 import {
   validateBody,
   validateParams,
@@ -21,26 +22,42 @@ import { PaymentsController } from '../payments/payments.controller';
 import { officeReceiptSchema } from '../payments/payments.schema';
 import { AdminController } from './admin.controller';
 import {
+  adminApprovalsQuerySchema,
   adminAuditLogsQuerySchema,
   adminBookingsQuerySchema,
   adminFacilitiesQuerySchema,
   adminFacilityScheduleQuerySchema,
   adminMembersQuerySchema,
   adminPaymentsQuerySchema,
+  adminVerifyPassQuerySchema,
+  approvalUserIdParamSchema,
+  approveOfficerBodySchema,
   blockIdParamSchema,
+  bulkUpdateSlotPricingSchema,
   createAuthorityBlockSchema,
   createFacilitySchema,
   createFacilitySlotSchema,
+  createWeeklyBlockSchema,
+  declineOfficerBodySchema,
   deleteSlotQuerySchema,
   facilityIdParamSchema,
   facilityParamSchema,
   facilitySlotParamsSchema,
+  facilityWeeklyBlockParamsSchema,
   financialReportQuerySchema,
+  renewMembershipOnSiteSchema,
+  renewMembershipParamSchema,
+  renewUserMembershipParamSchema,
+  resetUserPasswordBodySchema,
+  resetUserPasswordParamSchema,
+  revokeOfficerBodySchema,
   toggleSlotBlockSchema,
   updateFacilitySchema,
   updateFacilitySlotSchema,
   updateFacilityStatusSchema,
+  updateFacilityTariffsSchema,
   updateUserStatusSchema,
+  updateWeeklyBlockSchema,
   userIdParamSchema,
 } from './admin.schema';
 
@@ -67,6 +84,13 @@ adminRouter.post(
   validateParams(membershipIdParamSchema),
   validateBody(reviewMembershipSchema),
   MembershipsController.reviewMembership
+);
+
+adminRouter.post(
+  '/memberships/:membershipId/renew',
+  validateParams(renewMembershipParamSchema),
+  validateBody(renewMembershipOnSiteSchema),
+  AdminController.renewMembershipOnSite
 );
 
 // 2. Facilities & Slot Schedule Manager (`STAFF_ADMIN` only)
@@ -97,6 +121,19 @@ adminRouter.patch(
 );
 
 adminRouter.get(
+  '/facilities/:facilityId/tariffs',
+  validateParams(facilityParamSchema),
+  AdminController.getFacilityTariffs
+);
+
+adminRouter.patch(
+  '/facilities/:facilityId/tariffs',
+  validateParams(facilityParamSchema),
+  validateBody(updateFacilityTariffsSchema),
+  AdminController.updateFacilityTariffs
+);
+
+adminRouter.get(
   '/facilities/:facilityId/schedule',
   validateParams(facilityParamSchema),
   validateQuery(adminFacilityScheduleQuerySchema),
@@ -116,6 +153,13 @@ adminRouter.post(
   validateParams(facilityParamSchema),
   validateBody(createFacilitySlotSchema),
   AdminController.createFacilitySlot
+);
+
+adminRouter.patch(
+  '/facilities/:facilityId/slots/pricing',
+  validateParams(facilityParamSchema),
+  validateBody(bulkUpdateSlotPricingSchema),
+  AdminController.bulkUpdateSlotPricing
 );
 
 adminRouter.patch(
@@ -139,6 +183,33 @@ adminRouter.delete(
   AdminController.deleteFacilitySlot
 );
 
+// 2B. Recurring Weekly Department Blocks (e.g., Friday Morning Parade)
+adminRouter.get(
+  '/facilities/:facilityId/weekly-blocks',
+  validateParams(facilityParamSchema),
+  AdminController.listWeeklyBlocks
+);
+
+adminRouter.post(
+  '/facilities/:facilityId/weekly-blocks',
+  validateParams(facilityParamSchema),
+  validateBody(createWeeklyBlockSchema),
+  AdminController.createWeeklyBlock
+);
+
+adminRouter.patch(
+  '/facilities/:facilityId/weekly-blocks/:blockId',
+  validateParams(facilityWeeklyBlockParamsSchema),
+  validateBody(updateWeeklyBlockSchema),
+  AdminController.updateWeeklyBlock
+);
+
+adminRouter.delete(
+  '/facilities/:facilityId/weekly-blocks/:blockId',
+  validateParams(facilityWeeklyBlockParamsSchema),
+  AdminController.deleteWeeklyBlock
+);
+
 // 3. Authority Slot Blocking & Deactivation
 adminRouter.post(
   '/slots/block',
@@ -152,12 +223,32 @@ adminRouter.delete(
   AdminController.deactivateAuthorityBlock
 );
 
-// 4. User Account Moderation (ACTIVE | SUSPENDED | BANNED)
+// 4. User Account Moderation (ACTIVE | SUSPENDED | BANNED) & Admin Desk Password Reset
 adminRouter.patch(
   '/users/:id/status',
   validateParams(userIdParamSchema),
   validateBody(updateUserStatusSchema),
   AdminController.updateUserStatus
+);
+
+adminRouter.post(
+  '/users/:userId/reset-password',
+  validateParams(resetUserPasswordParamSchema),
+  validateBody(resetUserPasswordBodySchema),
+  AdminController.resetUserPassword
+);
+
+adminRouter.get(
+  '/users/:userId/id-card',
+  validateParams(renewUserMembershipParamSchema),
+  AdminController.getUserIdCard
+);
+
+adminRouter.post(
+  '/users/:userId/renew-membership',
+  validateParams(renewUserMembershipParamSchema),
+  validateBody(renewMembershipOnSiteSchema),
+  AdminController.renewUserMembershipOnSite
 );
 
 // 5. Admin Payments & Financial Ledger + Offline Office Receipts (`STAFF_ADMIN` only)
@@ -199,6 +290,44 @@ adminRouter.get(
   '/members',
   validateQuery(adminMembersQuerySchema),
   AdminController.listMembers
+);
+
+// 8. Privacy-Safe Gate Pass & Signed QR Code Verification (`STAFF_ADMIN` only)
+adminRouter.get(
+  '/verify-pass',
+  validateQuery(adminVerifyPassQuerySchema),
+  AdminController.verifyGatePass
+);
+
+// 9. Govt / Police Officer PEN Verification Approvals (`STAFF_ADMIN` only, rate-limited & audit-logged)
+adminRouter.get(
+  '/approvals',
+  validateQuery(adminApprovalsQuerySchema),
+  AdminController.listOfficerApprovals
+);
+
+adminRouter.post(
+  '/approvals/:userId/approve',
+  adminActionLimiter,
+  validateParams(approvalUserIdParamSchema),
+  validateBody(approveOfficerBodySchema),
+  AdminController.approveOfficer
+);
+
+adminRouter.post(
+  '/approvals/:userId/decline',
+  adminActionLimiter,
+  validateParams(approvalUserIdParamSchema),
+  validateBody(declineOfficerBodySchema),
+  AdminController.declineOfficer
+);
+
+adminRouter.post(
+  '/approvals/:userId/revoke',
+  adminActionLimiter,
+  validateParams(approvalUserIdParamSchema),
+  validateBody(revokeOfficerBodySchema),
+  AdminController.revokeOfficer
 );
 
 export default adminRouter;

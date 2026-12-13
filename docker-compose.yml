@@ -12,9 +12,10 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-kcp_sports_db}
       POSTGRES_USER: ${POSTGRES_USER:-kcp_app_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-KcpLocalDbPass2026!}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting}
       TZ: Asia/Kolkata
     volumes:
+      # Persistent named volume ensures accounts, bookings, payments, memberships & audit logs survive restarts
       - kcp_postgres_data:/var/lib/postgresql/data
       - ./backups:/backups
     healthcheck:
@@ -43,14 +44,31 @@ services:
       NODE_ENV: production
       PORT: 4000
       HOST: 0.0.0.0
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       TZ: Asia/Kolkata
-      DATABASE_URL: postgresql://${POSTGRES_USER:-kcp_app_user}:${POSTGRES_PASSWORD:-KcpLocalDbPass2026!}@postgres:5432/${POSTGRES_DB:-kcp_sports_db}?schema=public
-      JWT_SECRET: ${JWT_SECRET:-kcp-on-premise-local-department-jwt-secret-key-2026-kannur-police}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kcp_app_user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-kcp_sports_db}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set a 32+ char cryptographically random JWT_SECRET in .env}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
-      SESSION_COOKIE_NAME: kcp_session
-      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
-      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost}
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-kcp_session}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost}
       BCRYPT_SALT_ROUNDS: ${BCRYPT_SALT_ROUNDS:-12}
+      # Optional Rate Limit Overrides
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-10}
+      RATE_LIMIT_RESET_MAX: ${RATE_LIMIT_RESET_MAX:-5}
+      RATE_LIMIT_BOOKING_MAX: ${RATE_LIMIT_BOOKING_MAX:-30}
+      RATE_LIMIT_API_MAX: ${RATE_LIMIT_API_MAX:-300}
+      # Optional Pluggable SMTP Self-Service Password Recovery (leave unset for Desk-only mode)
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      # Optional Sports Complex Office Desk Helpline Info
+      DESK_HELPLINE_PHONE: ${DESK_HELPLINE_PHONE:-0497-2763333 (Kannur City Police Sports Cell)}
+      DESK_HOURS: ${DESK_HOURS:-Monday - Saturday, 09:30 AM - 05:00 PM IST (Sports Complex Office Desk)}
     expose:
       - "4000"
     healthcheck:

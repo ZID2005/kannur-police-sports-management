@@ -1,6 +1,15 @@
 import { CourtPartition } from '@prisma/client';
 import { z } from 'zod';
 
+const time24hRegex = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
+
+export const bookingActivityModeSchema = z.enum([
+  'REGULAR',
+  'ATHLETIC_MEET',
+  'TRACK_CHECKIN',
+  'TOURNAMENT_HIRE',
+]);
+
 export const reserveSlotSchema = z
   .object({
     facility_code: z
@@ -17,18 +26,35 @@ export const reserveSlotSchema = z
       .string({ required_error: 'booking_date (YYYY-MM-DD) is required.' })
       .trim()
       .regex(/^\d{4}-\d{2}-\d{2}$/, "booking_date must be in 'YYYY-MM-DD' format."),
+    activity_mode: bookingActivityModeSchema.optional().default('REGULAR'),
     start_time: z
-      .string({ required_error: 'start_time (HH:MM) is required.' })
+      .string()
       .trim()
-      .regex(/^\d{2}:\d{2}$/, "start_time must be in 24-hour 'HH:MM' format."),
+      .regex(time24hRegex, "start_time must be in 24-hour 'HH:MM' format.")
+      .optional(),
     end_time: z
       .string()
       .trim()
-      .regex(/^\d{2}:\d{2}$/, "end_time must be in 24-hour 'HH:MM' format.")
+      .regex(time24hRegex, "end_time must be in 24-hour 'HH:MM' format (up to '24:00').")
+      .optional(),
+    duration_hours: z.coerce
+      .number()
+      .int('duration_hours must be a whole number of hours.')
+      .min(1, 'duration_hours must be at least 1 hour.')
+      .max(12, 'duration_hours cannot exceed 12 hours.')
       .optional(),
     court_partition: z.nativeEnum(CourtPartition).optional().default(CourtPartition.FULL),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.activity_mode === 'REGULAR' && !data.start_time) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['start_time'],
+        message: 'start_time (HH:MM) is required for regular slot bookings.',
+      });
+    }
+  });
 
 export const bookingIdParamSchema = z
   .object({

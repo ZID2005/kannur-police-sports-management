@@ -1,4 +1,4 @@
-import type { BackendGender, BackendSessionWindow } from '@/api/client';
+import type { BackendGender, BackendGstMode, BackendSessionWindow } from '@/api/client';
 
 export type MembershipOnboardingStep = 1 | 2 | 3;
 
@@ -7,21 +7,17 @@ export type MembershipDurationMonths = 1 | 2 | 3 | 6;
 export interface MembershipStepDefinition {
   step: MembershipOnboardingStep;
   label: string;
-  labelMl: string;
   subtitle: string;
-  subtitleMl: string;
 }
 
 export interface MembershipGenderOption {
   value: BackendGender;
   label: string;
-  labelMl: string;
 }
 
 export interface MembershipDurationOption {
   months: MembershipDurationMonths;
   label: string;
-  labelMl: string;
   daysLabel: string;
   recommended?: boolean;
 }
@@ -29,7 +25,6 @@ export interface MembershipDurationOption {
 export interface MembershipSessionOption {
   id: BackendSessionWindow;
   label: string;
-  labelMl: string;
   hoursLabel: string;
 }
 
@@ -50,6 +45,7 @@ export interface MembershipOnboardingFormData {
   associationDetails: string;
   selectedMonths: MembershipDurationMonths;
   sessionWindow: BackendSessionWindow;
+  isPoliceWaiver: boolean;
   declarationAccepted: boolean;
 }
 
@@ -74,6 +70,9 @@ export interface MembershipPricingSummary {
   concessionPercent: number;
   taxableSubtotal: number;
   gstPercent: number;
+  gstMode: BackendGstMode;
   gstAmount: number;
   totalPayable: number;
+  isPoliceWaiver?: boolean;
+  isSixMonthPlan?: boolean;
 }

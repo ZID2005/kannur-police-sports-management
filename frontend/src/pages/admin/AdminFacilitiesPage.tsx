@@ -4,25 +4,34 @@ import {
   adminApi,
   type ApiAdminFacilitiesResponse,
   type ApiAdminFacility,
+  type ApiFacilityWeeklyBlock,
   type ApiManagedSlot,
+  type BulkSlotPricingResponse,
   type CreateFacilityPayload,
   type CreateSlotPayload,
+  type CreateWeeklyBlockPayload,
   type FacilityOperationalStatus,
   type UpdateFacilityPayload,
+  type UpdateFacilityTariffsResponse,
   type UpdateSlotPayload,
 } from '@/api/client';
 import '@/styles/adminOps.css';
 import { useAuth } from '@/context/AuthContext';
 import { currentStaff } from '@/data/mockData';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { AdminToast, type AdminToastTone } from '@/components/admin/AdminToast';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { PageLoader } from '@/components/ui/PageLoader';
 import { FacilityDirectoryCard } from '@/components/admin/facilities/FacilityDirectoryCard';
 import { SlotScheduleTable } from '@/components/admin/facilities/SlotScheduleTable';
 import { FacilityFormDrawer } from '@/components/admin/facilities/FacilityFormDrawer';
 import { SlotFormDrawer } from '@/components/admin/facilities/SlotFormDrawer';
+import { TariffEditorDrawer } from '@/components/admin/facilities/TariffEditorDrawer';
+import { BulkSlotPricingDrawer } from '@/components/admin/facilities/BulkSlotPricingDrawer';
+import { getTodayIstIso } from '@/utils/istDate';
 
 interface ToastState {
-  tone: 'success' | 'error';
+  tone: AdminToastTone;
   title: string;
   subtitle: string;
 }
@@ -31,21 +40,15 @@ type ActiveDrawerState =
   | null
   | { type: 'add-facility' }
   | { type: 'edit-facility'; facility: ApiAdminFacility }
+  | { type: 'edit-tariffs'; facility: ApiAdminFacility }
+  | { type: 'bulk-slot-pricing'; facility: ApiAdminFacility }
   | { type: 'add-slot' }
   | { type: 'edit-slot'; slot: ApiManagedSlot };
-
-function getTodayIso(): string {
-  const dt = new Date();
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 export default function AdminFacilitiesPage() {
   const { user } = useAuth();
 
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIso());
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIstIso());
   const [directoryData, setDirectoryData] = useState<ApiAdminFacilitiesResponse | null>(null);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -56,11 +59,8 @@ export default function AdminFacilitiesPage() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const showToast = useCallback(
-    (title: string, subtitle: string, tone: 'success' | 'error' = 'success') => {
+    (title: string, subtitle: string, tone: AdminToastTone = 'success') => {
       setToast({ tone, title, subtitle });
-      window.setTimeout(() => {
-        setToast((prev) => (prev?.title === title ? null : prev));
-      }, 4000);
     },
     []
   );
@@ -161,6 +161,31 @@ export default function AdminFacilitiesPage() {
     }
   };
 
+  const handleTariffsSaved = async (res: UpdateFacilityTariffsResponse) => {
+    setActiveDrawer(null);
+    await loadFacilities(selectedDate, res.facility.id);
+    const updatedCount = res.changes.length;
+    const modeLabel =
+      (res.facility.gst_mode ?? res.pricing.gst_mode) === 'INCLUSIVE'
+        ? 'Inclusive (Incl. GST)'
+        : 'Exclusive (+GST)';
+    showToast(
+      'Tariffs & GST Updated',
+      updatedCount > 0
+        ? `Updated ${updatedCount} tariff row${updatedCount === 1 ? '' : 's'} (${modeLabel}) for ${res.facility.name}. Synced live and logged to Audit Trail.`
+        : `Saved ${modeLabel} billing configuration for ${res.facility.name} and logged to Audit Trail.`
+    );
+  };
+
+  const handleBulkSlotPricingSaved = async (res: BulkSlotPricingResponse) => {
+    setActiveDrawer(null);
+    await loadFacilities(selectedDate, res.facility.id);
+    showToast(
+      'Slot Pricing Updated',
+      `Updated pricing across ${res.affected_count} time slot${res.affected_count === 1 ? '' : 's'} on ${res.facility.name}. Synced live and logged to Audit Trail.`
+    );
+  };
+
   const handleSaveSlot = async (payload: CreateSlotPayload | UpdateSlotPayload) => {
     if (!selectedFacility) return;
 
@@ -247,6 +272,56 @@ export default function AdminFacilitiesPage() {
       );
     } finally {
       setBusySlotId(null);
+    }
+  };
+
+  const handleCreateWeeklyBlock = async (
+    facilityId: string,
+    payload: CreateWeeklyBlockPayload
+  ) => {
+    const res = await adminApi.createWeeklyBlock(facilityId, payload);
+    await loadFacilities(selectedDate, facilityId);
+    showToast(
+      'Recurring Weekly Rule Added',
+      `${res.weekly_block.day_label ?? 'Weekly'} ${res.weekly_block.start_time}–${res.weekly_block.end_time} auto-block saved and logged.`
+    );
+  };
+
+  const handleToggleWeeklyBlock = async (
+    facilityId: string,
+    block: ApiFacilityWeeklyBlock
+  ) => {
+    try {
+      const nextActive = !block.is_active;
+      await adminApi.updateWeeklyBlock(facilityId, block.id, { is_active: nextActive });
+      await loadFacilities(selectedDate, facilityId);
+      showToast(
+        nextActive ? 'Weekly Rule Activated' : 'Weekly Rule Paused',
+        `${block.public_label} is now ${nextActive ? 'enforced automatically' : 'paused'}.`
+      );
+    } catch (error) {
+      showToast(
+        'Weekly Rule Update Failed',
+        error instanceof ApiError ? error.message : 'Unable to update recurring weekly block.',
+        'error'
+      );
+    }
+  };
+
+  const handleDeleteWeeklyBlock = async (
+    facilityId: string,
+    block: ApiFacilityWeeklyBlock
+  ) => {
+    try {
+      await adminApi.deleteWeeklyBlock(facilityId, block.id);
+      await loadFacilities(selectedDate, facilityId);
+      showToast('Weekly Rule Removed', `Removed recurring block "${block.public_label}".`);
+    } catch (error) {
+      showToast(
+        'Remove Weekly Rule Failed',
+        error instanceof ApiError ? error.message : 'Unable to remove recurring weekly block.',
+        'error'
+      );
     }
   };
 
@@ -345,14 +420,11 @@ export default function AdminFacilitiesPage() {
           </div>
 
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {[0, 1, 2, 3].map((idx) => (
-                <div
-                  key={idx}
-                  className="h-[214px] rounded-[22px] bg-white/80 border border-slate-200/80 animate-pulse p-5"
-                />
-              ))}
-            </div>
+            <PageLoader
+              compact
+              kind="wave"
+              caption="Loading sports facilities & slot schedules..."
+            />
           ) : facilities.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
               {facilities.map((facility, idx) => (
@@ -364,6 +436,7 @@ export default function AdminFacilitiesPage() {
                   delayMs={idx * 65}
                   onSelect={(id) => setSelectedFacilityId(id)}
                   onEdit={(fac) => setActiveDrawer({ type: 'edit-facility', facility: fac })}
+                  onEditTariffs={(fac) => setActiveDrawer({ type: 'edit-tariffs', facility: fac })}
                 />
               ))}
             </div>
@@ -386,12 +459,19 @@ export default function AdminFacilitiesPage() {
             onChangeDate={(nextDate) => setSelectedDate(nextDate)}
             onChangeFacilityStatus={handleChangeFacilityStatus}
             onEditFacility={(fac) => setActiveDrawer({ type: 'edit-facility', facility: fac })}
+            onEditTariffs={(fac) => setActiveDrawer({ type: 'edit-tariffs', facility: fac })}
+            onOpenBulkSlotPricing={(fac) =>
+              setActiveDrawer({ type: 'bulk-slot-pricing', facility: fac })
+            }
             onRestoreFacilityActive={(id) => handleChangeFacilityStatus(id, 'ACTIVE')}
             onOpenAddSlot={() => setActiveDrawer({ type: 'add-slot' })}
             onOpenEditSlot={(slot) => setActiveDrawer({ type: 'edit-slot', slot })}
             onBlockSlot={handleBlockSlot}
             onUnblockSlot={handleUnblockSlot}
             onDeleteSlot={handleDeleteSlot}
+            onCreateWeeklyBlock={handleCreateWeeklyBlock}
+            onToggleWeeklyBlock={handleToggleWeeklyBlock}
+            onDeleteWeeklyBlock={handleDeleteWeeklyBlock}
             busySlotId={busySlotId}
           />
         )}
@@ -407,6 +487,23 @@ export default function AdminFacilitiesPage() {
         />
       )}
 
+      {activeDrawer?.type === 'edit-tariffs' && (
+        <TariffEditorDrawer
+          facility={activeDrawer.facility}
+          onClose={() => setActiveDrawer(null)}
+          onSaved={handleTariffsSaved}
+        />
+      )}
+
+      {activeDrawer?.type === 'bulk-slot-pricing' && (
+        <BulkSlotPricingDrawer
+          facility={activeDrawer.facility}
+          selectedDate={selectedDate}
+          onClose={() => setActiveDrawer(null)}
+          onSaved={handleBulkSlotPricingSaved}
+        />
+      )}
+
       {selectedFacility &&
         (activeDrawer?.type === 'add-slot' || activeDrawer?.type === 'edit-slot') && (
           <SlotFormDrawer
@@ -419,28 +516,11 @@ export default function AdminFacilitiesPage() {
           />
         )}
 
-      {/* Executive Toast Notification */}
-      <div
-        role="status"
-        className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 pointer-events-none flex items-center gap-3 px-4 py-3.5 rounded-2xl shadow-2xl border max-w-md ${
-          toast?.tone === 'error'
-            ? 'bg-rose-600 border-rose-500 text-white'
-            : 'bg-[#0F172A] border-slate-700/80 text-white'
-        } ${toast ? 'translate-y-0 opacity-100' : 'translate-y-20 opacity-0'}`}
-      >
-        <MaterialIcon
-          name={toast?.tone === 'error' ? 'error' : 'verified'}
-          className={`text-[21px] shrink-0 ${
-            toast?.tone === 'error' ? 'text-white' : 'text-emerald-400'
-          }`}
-        />
-        <div className="flex flex-col">
-          <span className="font-display text-[13.5px] font-bold text-white leading-snug">
-            {toast?.title ?? ''}
-          </span>
-          <span className="text-[12px] text-slate-300 leading-snug">{toast?.subtitle ?? ''}</span>
-        </div>
-      </div>
+      <AdminToast
+        message={toast ? `${toast.title}: ${toast.subtitle}` : null}
+        tone={toast?.tone}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 }

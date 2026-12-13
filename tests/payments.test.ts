@@ -13,7 +13,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { hashPassword } from '../src/utils/password';
-import { formatDateOnly, parseTimeToDate } from '../src/utils/time';
+import { formatDateOnly, getTodayIstDateStr, parseTimeToDate } from '../src/utils/time';
 
 // ============================================================================
 // In-Memory Relational Mock Store for Step 3 Payment & Reporting Integration Tests
@@ -668,7 +668,8 @@ describe('Step 3: Payment Settlement, Pass Activation, Office Receipts & Financi
         'receipt',
       ]);
       const { payment, receipt, membership } = settleRes.body.data;
-      expect(payment.receipt_no).toMatch(/^RCP-KCP-2026-\d{4}$/);
+      expect(payment.receipt_no).toMatch(/^KCP-\d{4}-\d{6}$/);
+      expect(payment.receipt_no.length).toBeLessThanOrEqual(16);
       expect(payment.payment_mode).toBe(PaymentMode.ONLINE_GATEWAY);
       expect(payment.status).toBe(PaymentStatus.SETTLED);
       expect(payment.base_amount).toBe('1000.00');
@@ -688,7 +689,7 @@ describe('Step 3: Payment Settlement, Pass Activation, Office Receipts & Financi
       });
 
       expect(membership.status).toBe(MembershipStatus.ACTIVE);
-      expect(membership.start_date_formatted).toBe(formatDateOnly(new Date()));
+      expect(membership.start_date_formatted).toBe(getTodayIstDateStr());
 
       // Verify end_date is 2 months after start_date
       const expectedEnd = new Date(`${membership.start_date_formatted}T00:00:00.000Z`);
@@ -742,9 +743,9 @@ describe('Step 3: Payment Settlement, Pass Activation, Office Receipts & Financi
         'receipt',
         'slot_booking',
       ]);
-      expect(settleBookingRes.body.data.payment.receipt_no).toMatch(
-        /^RCP-KCP-2026-\d{4}$/
-      );
+      expect(settleBookingRes.body.data.payment.receipt_no).toBe(priyaBooking.booking_code);
+      expect(settleBookingRes.body.data.payment.receipt_no).toMatch(/^KCP-\d{4}-\d{6}$/);
+      expect(settleBookingRes.body.data.receipt.receipt_no).toBe(priyaBooking.booking_code);
       expect(settleBookingRes.body.data.payment.base_amount).toBe('800.00');
       expect(settleBookingRes.body.data.payment.gst_amount).toBe('144.00');
       expect(settleBookingRes.body.data.payment.total_amount).toBe('944.00');

@@ -6,18 +6,20 @@ import type { HomeActivitySummary } from '@/types/home';
 interface ActivitySummaryCardProps {
   summary: HomeActivitySummary;
   animationDelayMs?: number;
+  loading?: boolean;
 }
 
 export function ActivitySummaryCard({
   summary,
   animationDelayMs = 320,
+  loading = false,
 }: ActivitySummaryCardProps) {
   const { t } = useLanguage();
 
   const translateStatLabel = (id: string, fallback: string) => {
-    if (id === 'bookings') return t('Bookings', 'ബുക്കിംഗുകൾ');
-    if (id === 'hours-played') return t('Hours booked', 'മണിക്കൂറുകൾ');
-    if (id === 'coming-up') return t('Coming up', 'വരാനിരിക്കുന്നവ');
+    if (id === 'bookings') return t('Bookings');
+    if (id === 'hours-played') return t('Hours booked');
+    if (id === 'coming-up') return t('Coming up');
     return fallback;
   };
 
@@ -30,17 +32,17 @@ export function ActivitySummaryCard({
         <div>
           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#0053CD]">
             <CalendarCheck2 className="w-3.5 h-3.5" />
-            {t(summary.periodLabel, 'ഈ മാസം')}
+            {t(summary.periodLabel)}
           </span>
           <h3 className="font-display text-[19px] md:text-[21px] font-bold text-[#111418] tracking-[-0.02em] mt-1 leading-tight">
-            {t(summary.title, 'നിങ്ങളുടെ പ്രവർത്തനങ്ങൾ')}
+            {t(summary.title)}
           </h3>
         </div>
         <Link
           to="/my-bookings"
           className="text-[12.5px] font-semibold text-[#1F6FFF] hover:text-[#0053CD] inline-flex items-center gap-0.5 bg-[#1F6FFF]/10 hover:bg-[#1F6FFF]/15 px-3 py-1.5 rounded-full transition whitespace-nowrap"
         >
-          <span>{t('My Bookings', 'ബുക്കിംഗുകൾ')}</span>
+          <span>{t('My Bookings')}</span>
           <ArrowUpRight className="w-3.5 h-3.5" />
         </Link>
       </div>
@@ -52,8 +54,12 @@ export function ActivitySummaryCard({
             key={stat.id}
             className="rounded-[18px] bg-white/75 border border-white/90 px-3 py-3.5 flex flex-col justify-between shadow-[0_4px_14px_-6px_rgba(15,23,42,0.06)]"
           >
-            <p className="font-display text-[28px] md:text-[32px] font-bold text-[#111418] leading-none tracking-[-0.03em] tabular-nums">
-              {stat.value}
+            <p
+              className={`font-display text-[28px] md:text-[32px] font-bold text-[#111418] leading-none tracking-[-0.03em] tabular-nums ${
+                loading ? 'animate-pulse text-slate-400' : ''
+              }`}
+            >
+              {loading ? '—' : stat.value}
             </p>
             <p className="text-[11.5px] md:text-[12px] font-medium text-[#6B7280] mt-2 leading-tight">
               {translateStatLabel(stat.id, stat.label)}

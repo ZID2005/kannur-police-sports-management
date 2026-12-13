@@ -71,7 +71,7 @@ export function MembershipReviewStep({
   onBack,
   onActivate,
 }: MembershipReviewStepProps) {
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
 
   const genderMeta = membershipGenderOptions.find((g) => g.value === formData.gender);
   const sessionMeta = membershipSessionOptions.find((s) => s.id === formData.sessionWindow);
@@ -89,16 +89,13 @@ export function MembershipReviewStep({
       {/* Header */}
       <div className="flex flex-col gap-1.5">
         <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#165DF5]">
-          {t('Step 3 of 3 • Review & Instant Activation', 'ഘട്ടം 3 / 3 • പരിശോധനയും സജീവമാക്കലും')}
+          {t('Step 3 of 3 • Review & Instant Activation')}
         </p>
         <h1 className="font-display text-[28px] sm:text-[34px] font-extrabold text-[#0F172A] tracking-[-0.03em] leading-[1.1]">
-          {t('Review & Activate Membership', 'വിവരങ്ങൾ പരിശോധിച്ച് സജീവമാക്കുക')}
+          {t('Review & Activate Membership')}
         </h1>
         <p className="text-[14px] text-[#475569]">
-          {t(
-            'Verify your member details, chosen track plan, and official GST breakdown below. Your membership becomes ACTIVE immediately upon checkout.',
-            'നിങ്ങളുടെ വിവരങ്ങളും പ്ലാനും GST ഫീസും പരിശോധിക്കുക. പണമടച്ചാലുടൻ അംഗത്വം സജീവമാകും.',
-          )}
+          {t('Verify your member details, chosen track plan, and official GST breakdown below. Your membership becomes ACTIVE immediately upon checkout.')}
         </p>
       </div>
 
@@ -110,7 +107,7 @@ export function MembershipReviewStep({
               <User className="w-4 h-4" />
             </span>
             <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-              {t('Member Profile & Demographics', 'അംഗ പ്രൊഫൈലും വ്യക്തിഗത വിവരങ്ങളും')}
+              {t('Member Profile & Demographics')}
             </h2>
           </div>
           <button
@@ -119,42 +116,42 @@ export function MembershipReviewStep({
             className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>{t('Edit', 'തിരുത്തുക')}</span>
+            <span>{t('Edit')}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13.5px]">
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Full Name', 'പൂർണ്ണനാമം')}
+              {t('Full Name')}
             </span>
             <span className="font-semibold text-[#0F172A] mt-0.5 block">
-              {user?.full_name ?? t('Sign in required', 'സൈൻ ഇൻ ആവശ്യമാണ്')}
+              {user?.full_name ?? t('Sign in required')}
             </span>
           </div>
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Account Category', 'അക്കൗണ്ട് വിഭാഗം')}
+              {t('Account Category')}
             </span>
             <span className="inline-flex items-center gap-1 mt-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-bold bg-slate-100 text-[#334155]">
               <ShieldCheck className="w-3.5 h-3.5 text-[#165DF5]" />
-              {isGovt ? t('Govt / Police', 'സർക്കാർ / പോലീസ്') : t('General Public', 'പൊതുജനം')}
+              {isGovt ? t('Govt / Police') : t('General Public')}
             </span>
           </div>
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Gender', 'ലിംഗം')}
+              {t('Gender')}
             </span>
             <span className="font-semibold text-[#0F172A] mt-0.5 block">
-              {genderMeta ? (lang === 'ML' ? genderMeta.labelMl : genderMeta.label) : '—'}
+              {genderMeta ? genderMeta.label : '—'}
             </span>
           </div>
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Date of Birth', 'ജനനത്തീയതി')}
+              {t('Date of Birth')}
             </span>
             <span className="font-semibold text-[#0F172A] mt-0.5 block">
               {formatDobDisplay(formData.dateOfBirth)}
@@ -164,7 +161,7 @@ export function MembershipReviewStep({
           {formData.parentName.trim() && (
             <div className="sm:col-span-2">
               <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-                {t("Father's or Mother's Name", 'പിതാവിന്റെ / മാതാവിന്റെ പേര്')}
+                {t("Father's or Mother's Name")}
               </span>
               <span className="font-medium text-[#0F172A] mt-0.5 block">
                 {formData.parentName.trim()}
@@ -182,7 +179,7 @@ export function MembershipReviewStep({
               <MapPin className="w-4 h-4" />
             </span>
             <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-              {t('Residential Address & Track Profile', 'താമസ വിലാസവും ട്രാക്ക് വിവരങ്ങളും')}
+              {t('Residential Address & Track Profile')}
             </h2>
           </div>
           <button
@@ -191,14 +188,14 @@ export function MembershipReviewStep({
             className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>{t('Edit', 'തിരുത്തുക')}</span>
+            <span>{t('Edit')}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13.5px]">
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Present Address', 'താമസ വിലാസം')}
+              {t('Present Address')}
             </span>
             <span className="text-[#0F172A] mt-0.5 block leading-relaxed">
               {formattedPresentAddress || '—'}
@@ -207,11 +204,11 @@ export function MembershipReviewStep({
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Permanent Address', 'സ്ഥിര വിലാസം')}
+              {t('Permanent Address')}
             </span>
             <span className="text-[#0F172A] mt-0.5 block leading-relaxed">
               {formData.sameAsPresent
-                ? t('Same as present address', 'താമസ വിലാസത്തിന് സമാനം')
+                ? t('Same as present address')
                 : formData.permanentAddress.trim() || '—'}
             </span>
           </div>
@@ -221,7 +218,7 @@ export function MembershipReviewStep({
               <div>
                 <span className="flex items-center gap-1 text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
                   <Building2 className="w-3 h-3 text-[#165DF5]" />
-                  {t('Designation / Rank', 'തസ്തിക')}
+                  {t('Designation / Rank')}
                 </span>
                 <span className="font-semibold text-[#0F172A] mt-0.5 block">
                   {formData.designation.trim() || '—'}
@@ -230,7 +227,7 @@ export function MembershipReviewStep({
 
               <div>
                 <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-                  {t('Office / Station Address', 'ഓഫീസ് വിലാസം')}
+                  {t('Office / Station Address')}
                 </span>
                 <span className="text-[#0F172A] mt-0.5 block leading-relaxed">
                   {formData.officeAddress.trim() || '—'}
@@ -241,23 +238,23 @@ export function MembershipReviewStep({
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Purpose of Track Use', 'ട്രാക്ക് ഉപയോഗ ലക്ഷ്യം')}
+              {t('Purpose of Track Use')}
             </span>
             <span className="text-[#0F172A] mt-0.5 block">{formData.trackPurpose.trim() || '—'}</span>
           </div>
 
           <div>
             <span className="block text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Registered Sportsperson', 'രജിസ്റ്റർ ചെയ്ത കായികതാരം')}
+              {t('Registered Sportsperson')}
             </span>
             <span className="text-[#0F172A] mt-0.5 block">
               {formData.isRegisteredSportsperson
-                ? `${t('Yes', 'അതെ')} — ${formData.sportDiscipline.trim()}${
+                ? `${t('Yes')} — ${formData.sportDiscipline.trim()}${
                     formData.associationDetails.trim()
                       ? ` (${formData.associationDetails.trim()})`
                       : ''
                   }`
-                : t('No', 'ഇല്ല')}
+                : t('No')}
             </span>
           </div>
         </div>
@@ -272,7 +269,7 @@ export function MembershipReviewStep({
             </span>
             <div>
               <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-                {t('Selected Plan & GST Fee Summary', 'തിരഞ്ഞെടുത്ത പ്ലാനും GST ഫീസും')}
+                {t('Selected Plan & GST Fee Summary')}
               </h2>
               <p className="text-[12px] text-[#64748B]">{trackName}</p>
             </div>
@@ -283,28 +280,28 @@ export function MembershipReviewStep({
             className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>{t('Change Plan', 'പ്ലാൻ മാറ്റുക')}</span>
+            <span>{t('Change Plan')}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13.5px]">
           <div className="rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3">
             <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Duration', 'കാലാവധി')}
+              {t('Duration')}
             </span>
             <p className="font-display font-bold text-[#0F172A] mt-0.5">
               {formData.selectedMonths}{' '}
               {formData.selectedMonths === 1
-                ? t('Month (30 Days)', 'മാസം (30 ദിവസം)')
-                : t(`Months (${formData.selectedMonths * 30} Days)`, `മാസം (${formData.selectedMonths * 30} ദിവസം)`)}
+                ? t('Month (30 Days)')
+                : t(`Months (${formData.selectedMonths * 30} Days)`)}
             </p>
           </div>
           <div className="rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3">
             <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
-              {t('Daily Session Window', 'പ്രതിദിന സെഷൻ')}
+              {t('Daily Session Window')}
             </span>
             <p className="font-display font-bold text-[#0F172A] mt-0.5">
-              {sessionMeta ? (lang === 'ML' ? sessionMeta.labelMl : sessionMeta.label) : formData.sessionWindow}{' '}
+              {sessionMeta ? sessionMeta.label : formData.sessionWindow}{' '}
               <span className="text-[12px] font-normal text-[#64748B]">
                 ({sessionMeta?.hoursLabel})
               </span>
@@ -314,17 +311,19 @@ export function MembershipReviewStep({
 
         <div className="rounded-[16px] bg-slate-50/90 border border-slate-200/75 p-4 flex flex-col gap-2 text-[13.5px]">
           <div className="flex items-center justify-between text-[#475569]">
-            <span>{t('Base Fee', 'അടിസ്ഥാന ഫീസ്')}</span>
+            <span>{t('Base Fee')}</span>
             <span className="font-semibold text-[#0F172A] tabular-nums">
               {formatInr(pricing.baseFee)}
             </span>
           </div>
 
-          {(pricing.concessionDiscount > 0 || isGovt) && (
+          {(pricing.concessionDiscount > 0 || isGovt || formData.isPoliceWaiver) && (
             <div className="flex items-center justify-between text-emerald-700">
               <span className="font-medium">
-                {t('Govt / Police Concession', 'സർക്കാർ / പോലീസ് ഇളവ്')} (
-                {pricing.concessionPercent}%)
+                {formData.isPoliceWaiver
+                  ? t('Serving / Retired Police Fee Waiver')
+                  : t('Govt / Police Concession')}{' '}
+                ({pricing.concessionPercent}%)
               </span>
               <span className="font-semibold tabular-nums">
                 −{formatInr(pricing.concessionDiscount)}
@@ -333,14 +332,22 @@ export function MembershipReviewStep({
           )}
 
           <div className="flex items-center justify-between text-[#475569]">
-            <span>{t('Taxable Subtotal', 'നികുതി ബാധകമായ തുക')}</span>
+            <span>
+              {pricing.gstMode === 'INCLUSIVE'
+                ? t('Taxable Value')
+                : t('Taxable Subtotal')}
+            </span>
             <span className="font-semibold text-[#0F172A] tabular-nums">
               {formatInr(pricing.taxableSubtotal)}
             </span>
           </div>
 
           <div className="flex items-center justify-between text-[#475569]">
-            <span>GST ({pricing.gstPercent}%)</span>
+            <span>
+              {pricing.gstMode === 'INCLUSIVE'
+                ? `Incl. ${pricing.gstPercent}% GST`
+                : `+ ${pricing.gstPercent}% GST`}
+            </span>
             <span className="font-semibold text-[#0F172A] tabular-nums">
               {formatInr(pricing.gstAmount)}
             </span>
@@ -348,7 +355,7 @@ export function MembershipReviewStep({
 
           <div className="mt-1 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between">
             <span className="font-bold text-[#0F172A]">
-              {t('Total Payable Now', 'ഇപ്പോൾ അടയ്‌ക്കേണ്ട തുക')}
+              {t('Total Payable Now')}
             </span>
             <span className="font-display text-[24px] font-extrabold text-[#165DF5] tabular-nums">
               {formatInr(pricing.totalPayable)}
@@ -383,16 +390,10 @@ export function MembershipReviewStep({
           </span>
           <span className="text-[13.5px] text-[#334155] leading-relaxed">
             <strong className="text-[#0F172A]">
-              {t(
-                'I confirm that the onboarding details provided above are accurate and agree to the Kannur City Police Sports Complex track rules and code of conduct.',
-                'മുകളിൽ നൽകിയ വിവരങ്ങൾ ശരിയാണെന്നും കണ്ണൂർ സിറ്റി പോലീസ് സ്പോർട്സ് കോംപ്ലക്സ് നിയമങ്ങൾ പാലിക്കാമെന്നും ഞാൻ സ്ഥിരീകരിക്കുന്നു.',
-              )}
+              {t('I confirm that the onboarding details provided above are accurate and agree to the Kannur City Police Sports Complex track rules and code of conduct.')}
             </strong>
             <span className="block text-[12px] text-[#64748B] mt-1">
-              {t(
-                'Completing checkout activates your Synthetic Track membership immediately and issues an official printable GST fee receipt.',
-                'പണമടയ്ക്കൽ പൂർത്തിയാക്കുന്നതോടെ അംഗത്വം ഉടൻ സജീവമാകുകയും പ്രിന്റ് ചെയ്യാവുന്ന GST രസീത് ലഭിക്കുകയും ചെയ്യും.',
-              )}
+              {t('Completing checkout activates your Synthetic Track membership immediately and issues an official printable GST fee receipt.')}
             </span>
           </span>
         </label>
@@ -419,7 +420,7 @@ export function MembershipReviewStep({
           className="btn-glass !h-12 px-6 text-[14px] inline-flex items-center justify-center gap-2"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>{t('Back to Plan', 'പ്ലാനിലേക്ക്')}</span>
+          <span>{t('Back to Plan')}</span>
         </button>
 
         <button
@@ -433,24 +434,26 @@ export function MembershipReviewStep({
           {submitting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t('Activating Membership...', 'അംഗത്വം സജീവമാക്കുന്നു...')}</span>
+              <span>{t('Activating Membership...')}</span>
             </>
           ) : isTrackUnavailable ? (
             <>
               <Lock className="w-4 h-4" />
-              <span>{t('Enrollment Temporarily Paused', 'രജിസ്ട്രേഷൻ താൽക്കാലികമായി നിർത്തി')}</span>
+              <span>{t('Enrollment Temporarily Paused')}</span>
             </>
           ) : user ? (
             <>
               <CreditCard className="w-4 h-4" />
               <span className="tabular-nums">
-                {t('Activate & Pay', 'സജീവമാക്കി പണമടയ്ക്കുക')} ({formatInr(pricing.totalPayable)})
+                {formData.isPoliceWaiver
+                  ? t('Activate Free Police Pass (₹0.00)')
+                  : `${t('Activate & Pay')} (${formatInr(pricing.totalPayable)})`}
               </span>
               <ArrowRight className="w-4 h-4" />
             </>
           ) : (
             <>
-              <span>{t('Sign in to Activate', 'സൈൻ ഇൻ ചെയ്ത് സജീവമാക്കുക')}</span>
+              <span>{t('Sign in to Activate')}</span>
               <ArrowRight className="w-4 h-4" />
             </>
           )}

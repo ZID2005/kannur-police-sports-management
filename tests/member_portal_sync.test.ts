@@ -27,9 +27,12 @@ async function loginAs(username: string, password: string): Promise<string[]> {
   return res.headers['set-cookie'];
 }
 
-function getFutureDate(daysAhead: number): string {
+function getFutureDate(minDaysAhead: number): string {
   const d = new Date();
-  d.setUTCDate(d.getUTCDate() + daysAhead);
+  d.setUTCDate(d.getUTCDate() + minDaysAhead);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6 || d.getUTCDay() === 5) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
   return formatDateOnly(d);
 }
 
@@ -40,7 +43,7 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     activeDb = createInMemoryPrisma();
   });
 
-  it('activates self-registered PUBLIC and GOVT_PERSONNEL users immediately and lets them book slots + track pass without manual approval', async () => {
+  it('activates self-registered PUBLIC users immediately and gates GOVT_PERSONNEL until PEN admin approval', async () => {
     const EXPECTED_USER_KEYS = [
       'account_status',
       'association_details',
@@ -51,10 +54,15 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
       'email',
       'full_name',
       'gender',
+      'govtDepartment',
+      'govtReviewNote',
+      'govtVerificationStatus',
       'id',
       'is_registered_sportsperson',
+      'must_change_password',
       'office_address',
       'parent_name',
+      'penNumber',
       'permanent_address',
       'pin_code',
       'present_address',
@@ -84,29 +92,32 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     expect(publicMe.status).toBe(200);
     expect(Object.keys(publicMe.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
 
-    // Immediately book a Badminton Court slot (no approval wait)
+    // Immediately book an Indoor Badminton 90-min slot (first enrollment includes ₹1,000 one-time admission fee + ₹1,000 rent = ₹2,000 incl. 18% GST)
     const pubReserve = await request(app)
       .post('/api/bookings/reserve')
       .set('Cookie', publicCookie)
       .send({
         facility_code: 'BADMINTON_COURT',
         booking_date: bookingDate,
-        start_time: '07:00',
+        start_time: '06:30',
         end_time: '08:00',
         court_partition: 'FULL',
       });
 
     expect(pubReserve.status).toBe(201);
     const pubBooking = pubReserve.body.data.booking;
-    expect(pubBooking.booking_code).toMatch(/^KCP-SLT-/);
+    expect(pubBooking.booking_code).toMatch(/^KCP-\d{4}-\d{6}$/);
+    expect(pubBooking.booking_code.length).toBeLessThanOrEqual(16);
+    expect(pubBooking.gst_mode).toBe('INCLUSIVE');
     expect(pubBooking.pricing_breakdown).toEqual({
-      base_fee: '400.00',
+      base_fee: '2000.00',
       concession_discount: '0.00',
       concession_percent: 0,
-      taxable_subtotal: '400.00',
+      taxable_subtotal: '1694.92',
       gst_rate: 18,
-      gst_amount: '72.00',
-      final_total_paid: '472.00',
+      gst_amount: '305.08',
+      admission_fee: '1000.00',
+      final_total_paid: '2000.00',
     });
 
     // Settle payment and verify receipt breakdown
@@ -126,14 +137,18 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     ]);
     expect(pubSettle.body.data.receipt).toBeDefined();
     expect(pubSettle.body.data.receipt.booking_or_pass_code).toBe(pubBooking.booking_code);
+    expect(pubSettle.body.data.receipt.receipt_no).toBe(pubBooking.booking_code);
+    expect(pubSettle.body.data.payment.receipt_no).toBe(pubBooking.booking_code);
+    expect(pubSettle.body.data.receipt.gst_mode).toBe('INCLUSIVE');
     expect(pubSettle.body.data.receipt.pricing_breakdown).toEqual({
-      base_fee: '400.00',
+      base_fee: '2000.00',
       concession_discount: '0.00',
       concession_percent: 0,
-      taxable_subtotal: '400.00',
+      taxable_subtotal: '1694.92',
       gst_rate: 18,
-      gst_amount: '72.00',
-      final_total_paid: '472.00',
+      gst_amount: '305.08',
+      admission_fee: '1000.00',
+      final_total_paid: '2000.00',
     });
 
     // GET /api/bookings/my returns structured receipt & pricing_breakdown
@@ -144,28 +159,63 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     expect(pubMyRes.body.data.bookings).toHaveLength(1);
     const fetchedPubBooking = pubMyRes.body.data.bookings[0];
     expect(fetchedPubBooking.status).toBe('CONFIRMED');
-    expect(fetchedPubBooking.pricing_breakdown.final_total_paid).toBe('472.00');
+    expect(fetchedPubBooking.pricing_breakdown.final_total_paid).toBe('2000.00');
     expect(fetchedPubBooking.receipt.receipt_no).toBe(pubSettle.body.data.payment.receipt_no);
 
-    // 2. Self-register a brand new GOVT_PERSONNEL user and verify concession breakdown
+    // 2. Self-register a brand new GOVT_PERSONNEL user with 6-digit PEN (starts PENDING -> blocked until admin approves)
     const govtReg = await request(app).post('/api/auth/register').send({
       username: 'new_govt_officer',
       password: 'OfficerPass@2026!',
       full_name: 'SI Kiran Raj',
       role: 'GOVT_PERSONNEL',
+      penNumber: '482915',
+      govtDepartment: 'Kannur Town Police Station',
     });
 
     expect(govtReg.status).toBe(201);
     expect(govtReg.body.data.user.account_status).toBe('ACTIVE');
     expect(govtReg.body.data.user.role).toBe('GOVT_PERSONNEL');
+    expect(govtReg.body.data.user.govtVerificationStatus).toBe('PENDING');
     expect(Object.keys(govtReg.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
     const govtCookie = govtReg.headers['set-cookie'];
 
     const govtMe = await request(app).get('/api/auth/me').set('Cookie', govtCookie);
     expect(govtMe.status).toBe(200);
+    expect(govtMe.body.data.user.govtVerificationStatus).toBe('PENDING');
     expect(Object.keys(govtMe.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
 
-    // Book Police Turf Full Court -> Standard Base 1400, Govt Rate 900, Concession 500, GST 18% of 900 = 162, Total 1062
+    // Blocked (403) before Staff Admin approval
+    const blockedBeforeApproval = await request(app)
+      .post('/api/bookings/reserve')
+      .set('Cookie', govtCookie)
+      .send({
+        facility_code: 'POLICE_TURF',
+        booking_date: bookingDate,
+        start_time: '08:00',
+        end_time: '09:00',
+        court_partition: 'FULL',
+      });
+    expect(blockedBeforeApproval.status).toBe(403);
+    expect(blockedBeforeApproval.body.message).toBe(
+      'Your Govt / Police PEN verification is pending admin approval.'
+    );
+
+    // Staff Admin approves the officer -> unlocks bookings & memberships immediately
+    const adminLoginRes = await request(app).post('/api/auth/login').send({
+      username: 'insp_rajeev',
+      password: 'KcpAdmin@2026!',
+    });
+    expect(adminLoginRes.status).toBe(200);
+    const adminCookie = adminLoginRes.headers['set-cookie'];
+
+    const approveRes = await request(app)
+      .post(`/api/admin/approvals/${govtReg.body.data.user.id}/approve`)
+      .set('Cookie', adminCookie)
+      .send({});
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.data.user.govtVerificationStatus).toBe('APPROVED');
+
+    // Book Police Turf Morning Full Court on Weekday -> Official Rate ₹1,000 + 18% GST (₹180) = ₹1,180
     const govtReserve = await request(app)
       .post('/api/bookings/reserve')
       .set('Cookie', govtCookie)
@@ -181,22 +231,22 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     const govtBooking = govtReserve.body.data.booking;
     expect(govtBooking.user_category).toBe('GOVT_PERSONNEL');
     expect(govtBooking.pricing_breakdown).toEqual({
-      base_fee: '1400.00',
-      concession_discount: '500.00',
-      concession_percent: 35.7,
-      taxable_subtotal: '900.00',
+      base_fee: '1000.00',
+      concession_discount: '0.00',
+      concession_percent: 0,
+      taxable_subtotal: '1000.00',
       gst_rate: 18,
-      gst_amount: '162.00',
-      final_total_paid: '1062.00',
+      gst_amount: '180.00',
+      final_total_paid: '1180.00',
     });
 
-    // Instant checkout for Synthetic Track Monthly Membership (no approval wait or document upload)
+    // Instant checkout for Synthetic Track Official 6-Month Pass (Other Govt: ₹1,500 + 18% GST = ₹1,770)
     const instantTrackRes = await request(app)
       .post('/api/memberships/apply')
       .set('Cookie', govtCookie)
       .send({
         facility_code: 'SYNTHETIC_TRACK',
-        duration_months: 1,
+        duration_months: 6,
         session_window: 'MORNING',
         instant_checkout: true,
       });
@@ -205,13 +255,13 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     expect(instantTrackRes.body.data.membership.status).toBe('APPROVED_UNPAID');
     expect(instantTrackRes.body.data.membership.payment_locked).toBe(false);
     expect(instantTrackRes.body.data.membership.pricing_breakdown).toEqual({
-      base_fee: '500.00',
-      concession_discount: '250.00',
-      concession_percent: 50,
-      taxable_subtotal: '250.00',
+      base_fee: '2000.00',
+      concession_discount: '500.00',
+      concession_percent: 25,
+      taxable_subtotal: '1500.00',
       gst_rate: 18,
-      gst_amount: '45.00',
-      final_total_paid: '295.00',
+      gst_amount: '270.00',
+      final_total_paid: '1770.00',
     });
 
     const settleTrackRes = await request(app)
@@ -515,13 +565,13 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     expect(regRes.status).toBe(201);
     const memberCookie = regRes.headers['set-cookie'];
 
-    // 2. Submit multi-step Membership Onboarding with TRANSGENDER gender, full address, and instant checkout
+    // 2. Submit multi-step Membership Onboarding (Official 6-Month Public Pass: ₹2,000 + 18% GST = ₹2,360)
     const applyRes = await request(app)
       .post('/api/memberships/apply')
       .set('Cookie', memberCookie)
       .send({
         facility_code: 'SYNTHETIC_TRACK',
-        duration_months: 3,
+        duration_months: 6,
         session_window: 'EVENING',
         instant_checkout: true,
         declaration_accepted: true,
@@ -549,13 +599,13 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
     expect(membership.is_registered_sportsperson).toBe(true);
     expect(membership.sport_discipline).toBe('800m Athletics');
     expect(membership.pricing_breakdown).toEqual({
-      base_fee: '1500.00',
+      base_fee: '2000.00',
       concession_discount: '0.00',
       concession_percent: 0,
-      taxable_subtotal: '1500.00',
+      taxable_subtotal: '2000.00',
       gst_rate: 18,
-      gst_amount: '270.00',
-      final_total_paid: '1770.00',
+      gst_amount: '360.00',
+      final_total_paid: '2360.00',
     });
 
     // 3. Complete instant online checkout -> ACTIVE pass + official GST receipt
@@ -574,15 +624,16 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
       'receipt',
     ]);
     expect(settleRes.body.data.membership.status).toBe('ACTIVE');
-    expect(settleRes.body.data.receipt.receipt_no).toMatch(/^RCP-KCP-2026-/);
+    expect(settleRes.body.data.receipt.receipt_no).toMatch(/^KCP-\d{4}-\d{6}$/);
+    expect(settleRes.body.data.receipt.receipt_no.length).toBeLessThanOrEqual(16);
     expect(settleRes.body.data.receipt.pricing_breakdown).toEqual({
-      base_fee: '1500.00',
+      base_fee: '2000.00',
       concession_discount: '0.00',
       concession_percent: 0,
-      taxable_subtotal: '1500.00',
+      taxable_subtotal: '2000.00',
       gst_rate: 18,
-      gst_amount: '270.00',
-      final_total_paid: '1770.00',
+      gst_amount: '360.00',
+      final_total_paid: '2360.00',
     });
 
     // 4. Verify saved onboarding fields persisted onto GET /api/auth/me
@@ -648,10 +699,15 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
       'email',
       'full_name',
       'gender',
+      'govtDepartment',
+      'govtReviewNote',
+      'govtVerificationStatus',
       'id',
       'is_registered_sportsperson',
+      'must_change_password',
       'office_address',
       'parent_name',
+      'penNumber',
       'permanent_address',
       'pin_code',
       'present_address',
@@ -666,26 +722,48 @@ describe('Member Portal Cleanup, Receipt Breakdown & Live Admin Sync', () => {
       'account_status',
       'active_pass_code',
       'active_pass_plan',
+      'admin_receipt_no',
       'association_details',
       'city_locality',
       'confirmed_bookings_count',
       'created_at',
       'date_of_birth',
+      'days_overdue',
+      'days_remaining',
       'designation',
       'email',
       'full_name',
       'gender',
+      'govtDepartment',
+      'govtReviewNote',
+      'govtVerificationStatus',
+      'govt_department',
+      'govt_verification_status',
       'id',
       'is_registered_sportsperson',
+      'membership_duration_months',
+      'membership_facility_code',
+      'membership_facility_name',
+      'membership_id',
+      'membership_is_police_waiver',
+      'membership_pass_code',
+      'membership_session_window',
+      'membership_status',
+      'must_change_password',
       'office_address',
       'parent_name',
+      'penNumber',
+      'pen_number',
       'permanent_address',
       'pin_code',
       'present_address',
+      'renewal_fee_preview',
+      'renewal_status',
       'role',
       'sport_discipline',
       'track_purpose',
       'username',
+      'valid_until',
     ]);
   });
 });

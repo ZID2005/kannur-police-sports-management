@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   CalendarDays,
   Check,
   ChevronDown,
   ChevronRight,
   CreditCard,
-  Globe,
   Home,
+  IdCard,
+  KeyRound,
   LogIn,
   LogOut,
   Menu,
@@ -18,16 +19,21 @@ import {
   X,
 } from 'lucide-react';
 import { AmbientBackground } from '@/components/ui/AmbientBackground';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PasswordChangeModal } from '@/components/auth/PasswordChangeModal';
+import { PendingApprovalGate } from '@/components/auth/PendingApprovalGate';
 import { BrandMark } from '@/components/ui/BrandMark';
-import { LanguageToggle } from '@/components/ui/LanguageToggle';
+import { NotificationBell } from '@/components/layout/NotificationBell';
+import { PortalFooter } from '@/components/layout/PortalFooter';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { publicNav } from '@/data/mockData';
+import { prefetchUserMemberships } from '@/utils/idCardCache';
 
 interface PublicLayoutProps {
   /**
-   * `app`  – public portal header (brand, floating nav pills, language, auth / account controls)
-   * `auth` – minimal header used on Sign in / Create account (brand + segmented language toggle)
+   * `app`  – public portal header (brand, floating nav pills, auth / account controls)
+   * `auth` – minimal header used on Sign in / Create account (brand lockup)
    */
   variant?: 'app' | 'auth';
 }
@@ -52,21 +58,39 @@ function getInitials(name?: string | null): string {
  */
 export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
   const [accountOpen, setAccountOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
+  const { user, membershipSummary, pendingIdCardSave, logout } = useAuth();
   const { t } = useLanguage();
 
-  const navLabel = (label: string) => {
-    if (label === 'Home') return t('Home', 'ഹോം');
-    if (label === 'Bookings') return t('Bookings', 'ബുക്കിംഗുകൾ');
-    if (label === 'My Bookings') return t('My Bookings', 'എന്റെ ബുക്കിംഗുകൾ');
-    if (label === 'Membership') return t('Membership', 'അംഗത്വം');
-    return label;
+  const isPendingApprovalGateActive = Boolean(
+    variant === 'app' &&
+      user &&
+      user.role !== 'STAFF_ADMIN' &&
+      (user.govtVerificationStatus === 'PENDING' ||
+        user.govtVerificationStatus === 'DECLINED')
+  );
+  const isIdCardSaveGateActive = Boolean(
+    variant === 'app' &&
+      !isPendingApprovalGateActive &&
+      user &&
+      user.role !== 'STAFF_ADMIN' &&
+      pendingIdCardSave
+  );
+  const hasMembership = Boolean(membershipSummary);
+  const isIdCardRoute = location.pathname === '/id-card';
+  const showFooter = user
+    ? location.pathname === '/' && !isPendingApprovalGateActive && !isIdCardSaveGateActive
+    : true;
+  const handlePrefetchIdCard = () => {
+    prefetchUserMemberships(user?.id);
   };
+
+  const navLabel = (label: string) => label;
 
   const handleLogout = async () => {
     setAccountOpen(false);
@@ -100,30 +124,45 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
 
   if (variant === 'auth') {
     return (
-      <div className="min-h-screen relative flex flex-col selection:bg-blue-100 selection:text-blue-900">
+      <div className="kcp-app-shell min-h-screen relative flex flex-col selection:bg-blue-100 selection:text-blue-900">
         <div className="print:hidden">
           <AmbientBackground />
         </div>
-        <header className="print:hidden relative z-20 w-full">
-          <div className="w-full max-w-[1200px] mx-auto h-[76px] px-4 md:px-6 flex items-center justify-between">
-            <BrandMark variant="tint" />
-            <LanguageToggle variant="segmented" />
-          </div>
-        </header>
-        <main className="relative z-10 flex-1 flex flex-col">
-          <Outlet />
-        </main>
+        <div className="min-h-[calc(100svh-1rem)] flex flex-col">
+          <header className="print:hidden relative z-20 w-full">
+            <div className="w-full max-w-[1200px] mx-auto h-[60px] px-4 md:px-6 flex items-center justify-between">
+              <BrandMark variant="tint" />
+            </div>
+          </header>
+          <main className="relative z-10 flex-1 flex flex-col">
+            <Suspense
+              fallback={
+                <PageLoader
+                  kind="wave"
+                  caption={t('Loading Kannur City Police Sports Portal...')}
+                />
+              }
+            >
+              <Outlet />
+            </Suspense>
+          </main>
+        </div>
+        {showFooter && <PortalFooter />}
       </div>
     );
   }
 
+  if (isIdCardSaveGateActive && location.pathname !== '/id-card') {
+    return <Navigate to="/id-card" replace />;
+  }
+
   const userCategoryLabel =
     user?.role === 'GOVT_PERSONNEL'
-      ? t('Govt / Police', 'സർക്കാർ / പോലീസ്')
-      : t('General Public', 'പൊതുജനം');
+      ? t('Govt / Police')
+      : t('General Public');
 
   return (
-    <div className="min-h-screen relative flex flex-col selection:bg-blue-100 selection:text-blue-900">
+    <div className="kcp-app-shell min-h-screen relative flex flex-col selection:bg-blue-100 selection:text-blue-900">
       <div className="print:hidden">
         <AmbientBackground />
       </div>
@@ -139,40 +178,77 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
         >
           {/* Left: Brand Lockup */}
           <div className="flex items-center shrink-0">
-            <BrandMark />
+            {isIdCardSaveGateActive ? (
+              <div className="pointer-events-none select-none">
+                <BrandMark />
+              </div>
+            ) : (
+              <BrandMark />
+            )}
           </div>
 
-          {/* Center: Floating Glass Navigation Capsule (desktop) */}
-          <nav
-            aria-label="Primary navigation"
-            className={`hidden md:flex items-center gap-1 rounded-full p-1 transition-all duration-300 ${
-              scrolled
-                ? 'bg-[#111418]/[0.035] border border-black/[0.04]'
-                : 'bg-white/70 backdrop-blur-2xl border border-white/90 shadow-[0_8px_24px_-8px_rgba(31,111,255,0.12),inset_0_1px_0_rgba(255,255,255,0.95)]'
-            }`}
-          >
-            {publicNav.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  isActive
-                    ? 'px-4 lg:px-5 py-2 rounded-full bg-white text-[#1F6FFF] text-[13.5px] lg:text-[14px] font-semibold shadow-[0_2px_10px_rgba(31,111,255,0.14)] transition-all duration-200 whitespace-nowrap'
-                    : 'px-4 lg:px-5 py-2 rounded-full text-[#4B5563] hover:text-[#111418] hover:bg-white/60 text-[13.5px] lg:text-[14px] font-medium transition-all duration-200 whitespace-nowrap'
-                }
-              >
-                {navLabel(item.label)}
-              </NavLink>
-            ))}
-          </nav>
+          {/* Center: Floating Glass Navigation Capsule (desktop) — locked during mandatory Save ID Card gate */}
+          {isIdCardSaveGateActive ? (
+            <div className="hidden md:flex items-center gap-2 px-4 py-2 rounded-full bg-blue-50/90 border border-blue-200/80 text-[#0F50DC] text-[13px] font-semibold shadow-sm">
+              <IdCard className="w-4 h-4" />
+              <span>{t('Save Official ID Card to Unlock Portal')}</span>
+            </div>
+          ) : (
+            <nav
+              aria-label="Primary navigation"
+              className={`hidden md:flex items-center gap-1 rounded-full p-1 transition-all duration-300 ${
+                scrolled
+                  ? 'bg-[#111418]/[0.035] border border-black/[0.04]'
+                  : 'bg-white/70 backdrop-blur-2xl border border-white/90 shadow-[0_8px_24px_-8px_rgba(31,111,255,0.12),inset_0_1px_0_rgba(255,255,255,0.95)]'
+              }`}
+            >
+              {publicNav.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'px-4 lg:px-5 py-2 rounded-full bg-white text-[#1F6FFF] text-[13.5px] lg:text-[14px] font-semibold shadow-[0_2px_10px_rgba(31,111,255,0.14)] transition-all duration-200 whitespace-nowrap'
+                      : 'px-4 lg:px-5 py-2 rounded-full text-[#4B5563] hover:text-[#111418] hover:bg-white/60 text-[13.5px] lg:text-[14px] font-medium transition-all duration-200 whitespace-nowrap'
+                  }
+                >
+                  {navLabel(item.label)}
+                </NavLink>
+              ))}
+              {user && hasMembership && (
+                <NavLink
+                  to="/id-card"
+                  onPointerEnter={handlePrefetchIdCard}
+                  onFocus={handlePrefetchIdCard}
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'px-4 lg:px-5 py-2 rounded-full bg-white text-[#1F6FFF] text-[13.5px] lg:text-[14px] font-semibold shadow-[0_2px_10px_rgba(31,111,255,0.14)] transition-all duration-200 whitespace-nowrap inline-flex items-center gap-1.5'
+                      : 'px-4 lg:px-5 py-2 rounded-full text-[#4B5563] hover:text-[#111418] hover:bg-white/60 text-[13.5px] lg:text-[14px] font-medium transition-all duration-200 whitespace-nowrap inline-flex items-center gap-1.5'
+                  }
+                >
+                  <IdCard className="w-3.5 h-3.5" />
+                  <span>{navLabel('My ID Card')}</span>
+                </NavLink>
+              )}
+            </nav>
+          )}
 
           {/* Right: Auth-Aware Controls (desktop) */}
-          <div className="hidden md:flex items-center gap-2.5 shrink-0">
-            <LanguageToggle className="h-10 !px-3.5 !py-0 bg-white/70 border-white/90" />
-
-            {user ? (
-              <div className="relative" ref={menuRef}>
+          <div className="hidden md:flex items-center justify-end gap-2 shrink-0">
+            {user && isIdCardSaveGateActive ? (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="h-10 px-4 rounded-full bg-white/85 hover:bg-red-50 border border-slate-200 hover:border-red-200 text-[#E5484D] text-[13.5px] font-semibold inline-flex items-center gap-2 shadow-sm transition"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{t('Sign out')}</span>
+              </button>
+            ) : user ? (
+              <div className="flex items-center gap-2">
+                <NotificationBell userId={user.id} />
+                <div className="relative" ref={menuRef}>
                 <button
                   type="button"
                   aria-label="Account"
@@ -234,7 +310,7 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                         </span>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                          {t('Active', 'സജീവം')}
+                          {t('Active')}
                         </span>
                       </div>
                     </div>
@@ -242,13 +318,27 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                     <div className="h-px bg-black/[0.06] my-1" />
 
                     <div className="py-1 flex flex-col gap-0.5">
+                      {hasMembership && (
+                        <Link
+                          to="/id-card"
+                          onPointerEnter={handlePrefetchIdCard}
+                          onFocus={handlePrefetchIdCard}
+                          className="flex items-center justify-between px-2.5 py-2 rounded-xl text-[13.5px] font-medium text-[#111418] hover:bg-black/[0.04] transition"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <IdCard className="w-4 h-4 text-[#1F6FFF]" />
+                            {t('My ID Card')}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                        </Link>
+                      )}
                       <Link
                         to="/my-bookings"
                         className="flex items-center justify-between px-2.5 py-2 rounded-xl text-[13.5px] font-medium text-[#111418] hover:bg-black/[0.04] transition"
                       >
                         <span className="inline-flex items-center gap-2">
                           <ReceiptText className="w-4 h-4 text-[#1F6FFF]" />
-                          {t('My Bookings & Receipts', 'എന്റെ ബുക്കിംഗുകളും രസീതുകളും')}
+                          {t('My Bookings & Receipts')}
                         </span>
                         <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                       </Link>
@@ -258,10 +348,24 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                       >
                         <span className="inline-flex items-center gap-2">
                           <UserCircle2 className="w-4 h-4 text-[#1F6FFF]" />
-                          {t('Account & Profile', 'അക്കൗണ്ടും പ്രൊഫൈലും')}
+                          {t('Account & Profile')}
                         </span>
                         <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
                       </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          setChangePasswordOpen(true);
+                        }}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[13.5px] font-medium text-[#111418] hover:bg-black/[0.04] transition text-left"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <KeyRound className="w-4 h-4 text-[#1F6FFF]" />
+                          {t('Change Password')}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                      </button>
                     </div>
 
                     <div className="h-px bg-black/[0.06] my-1" />
@@ -273,11 +377,12 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                         className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13.5px] font-semibold text-[#E5484D] hover:bg-red-500/[0.06] transition"
                       >
                         <LogOut className="w-4 h-4" />
-                        <span>{t('Log out', 'ലോഗ് ഔട്ട്')}</span>
+                        <span>{t('Log out')}</span>
                       </button>
                     </div>
                   </div>
                 )}
+                </div>
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -285,42 +390,71 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                   to="/login"
                   className="h-10 px-4 rounded-full bg-white/75 backdrop-blur-xl border border-white/95 hover:bg-white text-[#111418] text-[14px] font-semibold inline-flex items-center gap-1.5 shadow-sm transition-all duration-200 hover:-translate-y-[1px]"
                 >
-                  <span>{t('Sign in', 'സൈൻ ഇൻ')}</span>
+                  <span>{t('Sign in')}</span>
                 </Link>
                 <Link
                   to="/register"
                   className="h-10 px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white text-[14px] font-semibold inline-flex items-center gap-1.5 shadow-[0_8px_20px_rgba(31,111,255,0.28)] transition-all duration-200 hover:-translate-y-[1px] hover:shadow-[0_10px_24px_rgba(31,111,255,0.36)]"
                 >
-                  <span>{t('Get started', 'ആരംഭിക്കുക')}</span>
+                  <span>{t('Get started')}</span>
                 </Link>
               </div>
             )}
           </div>
 
           {/* Mobile right controls */}
-          <div className="md:hidden flex items-center gap-2">
-            {!user && (
-              <Link
-                to="/login"
-                className="h-9 px-3.5 rounded-full bg-[#1F6FFF] text-white text-[13px] font-semibold inline-flex items-center shadow-sm shadow-blue-500/25"
+          <div className="md:hidden flex items-center gap-2 shrink-0">
+            {user && isIdCardSaveGateActive ? (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="h-9 px-3.5 rounded-full bg-white/90 border border-red-200 text-[#E5484D] text-[12.5px] font-semibold inline-flex items-center gap-1.5 shadow-sm"
               >
-                {t('Sign in', 'സൈൻ ഇൻ')}
-              </Link>
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{t('Sign out')}</span>
+              </button>
+            ) : (
+              <>
+                {user ? (
+                  <>
+                    <NotificationBell userId={user.id} compact />
+                    <Link
+                      to="/account"
+                      aria-label="Account & Profile"
+                      className="h-9 pl-1 pr-2.5 rounded-full bg-white/85 border border-white text-[#111418] text-[12.5px] font-semibold inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      <span className="w-7 h-7 rounded-full bg-[#1F6FFF]/12 text-[#1F6FFF] text-[11px] font-bold flex items-center justify-center">
+                        {getInitials(user.full_name)}
+                      </span>
+                      <span className="hidden min-[390px]:inline max-w-[76px] truncate">
+                        {user.full_name.split(' ')[0]}
+                      </span>
+                    </Link>
+                  </>
+                ) : (
+                  <Link
+                    to="/login"
+                    className="h-9 px-3.5 rounded-full bg-[#1F6FFF] text-white text-[13px] font-semibold inline-flex items-center shadow-sm shadow-blue-500/25"
+                  >
+                    {t('Sign in')}
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  aria-label="Open menu"
+                  onClick={() => setMobileOpen(true)}
+                  className="w-9 h-9 rounded-full bg-white/85 border border-white flex items-center justify-center text-[#191C20] shadow-sm"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              aria-label="Open menu"
-              onClick={() => setMobileOpen(true)}
-              className="w-9 h-9 rounded-full bg-white/85 border border-white flex items-center justify-center text-[#191C20] shadow-sm"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
           </div>
         </div>
       </header>
 
       {/* Mobile sliding glass sheet */}
-      {mobileOpen && (
+      {mobileOpen && !isIdCardSaveGateActive && (
         <div className="print:hidden md:hidden fixed inset-0 z-[60]">
           <div
             className="absolute inset-0 bg-slate-900/25 backdrop-blur-[5px]"
@@ -379,31 +513,55 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
               })}
 
               {user && (
-                <NavLink
-                  to="/account"
-                  className={({ isActive }) =>
-                    isActive
-                      ? 'h-12 px-3.5 rounded-2xl bg-[#0053CD]/10 text-[#0053CD] flex items-center justify-between font-semibold text-[15px] transition'
-                      : 'h-12 px-3.5 rounded-2xl text-[#191C20] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[15px] transition'
-                  }
-                >
-                  <div className="flex items-center gap-3">
-                    <UserCircle2 className="w-5 h-5" strokeWidth={1.8} />
-                    <span>{t('Account & Profile', 'അക്കൗണ്ടും പ്രൊഫൈലും')}</span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
-                </NavLink>
+                <>
+                  {hasMembership && (
+                    <NavLink
+                      to="/id-card"
+                      onPointerEnter={handlePrefetchIdCard}
+                      onFocus={handlePrefetchIdCard}
+                      className={({ isActive }) =>
+                        isActive
+                          ? 'h-12 px-3.5 rounded-2xl bg-[#0053CD]/10 text-[#0053CD] flex items-center justify-between font-semibold text-[15px] transition'
+                          : 'h-12 px-3.5 rounded-2xl text-[#191C20] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[15px] transition'
+                      }
+                    >
+                      <div className="flex items-center gap-3">
+                        <IdCard className="w-5 h-5" strokeWidth={1.8} />
+                        <span>{t('My ID Card')}</span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                    </NavLink>
+                  )}
+                  <NavLink
+                    to="/account"
+                    className={({ isActive }) =>
+                      isActive
+                        ? 'h-12 px-3.5 rounded-2xl bg-[#0053CD]/10 text-[#0053CD] flex items-center justify-between font-semibold text-[15px] transition'
+                        : 'h-12 px-3.5 rounded-2xl text-[#191C20] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[15px] transition'
+                    }
+                  >
+                    <div className="flex items-center gap-3">
+                      <UserCircle2 className="w-5 h-5" strokeWidth={1.8} />
+                      <span>{t('Account & Profile')}</span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                  </NavLink>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      setChangePasswordOpen(true);
+                    }}
+                    className="h-12 px-3.5 rounded-2xl text-[#191C20] hover:bg-black/[0.03] flex items-center justify-between font-medium text-[15px] transition text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <KeyRound className="w-5 h-5" strokeWidth={1.8} />
+                      <span>{t('Change Password')}</span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#9CA3AF]" />
+                  </button>
+                </>
               )}
-
-              <div className="my-1.5 border-t border-black/[0.07]" />
-
-              <div className="h-12 px-3.5 rounded-2xl flex items-center justify-between font-medium text-[15px]">
-                <div className="flex items-center gap-3 text-[#191C20]">
-                  <Globe className="w-5 h-5" strokeWidth={1.8} />
-                  <span>{t('Portal Language', 'പോർട്ടൽ ഭാഷ')}</span>
-                </div>
-                <LanguageToggle variant="segmented" className="!h-8" />
-              </div>
 
               <div className="my-1.5 border-t border-black/[0.07]" />
 
@@ -414,7 +572,7 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                   className="h-12 px-3.5 rounded-2xl text-[#E5484D] hover:bg-red-50/60 flex items-center gap-3 font-semibold text-[15px] transition text-left"
                 >
                   <LogOut className="w-5 h-5" strokeWidth={1.8} />
-                  <span>{t('Log out', 'ലോഗ് ഔട്ട്')}</span>
+                  <span>{t('Log out')}</span>
                 </button>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -423,14 +581,14 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
                     className="h-11 rounded-2xl bg-[#1F6FFF]/10 text-[#0053CD] hover:bg-[#1F6FFF]/15 flex items-center justify-center gap-2 font-semibold text-[14px] transition"
                   >
                     <LogIn className="w-4 h-4" strokeWidth={2} />
-                    <span>{t('Sign in', 'സൈൻ ഇൻ')}</span>
+                    <span>{t('Sign in')}</span>
                   </Link>
                   <Link
                     to="/register"
                     className="h-11 rounded-2xl bg-[#1F6FFF] text-white hover:bg-[#155EE6] flex items-center justify-center gap-2 font-semibold text-[14px] shadow-sm shadow-blue-500/25 transition"
                   >
                     <UserPlus className="w-4 h-4" strokeWidth={2} />
-                    <span>{t('Register', 'രജിസ്റ്റർ')}</span>
+                    <span>{t('Register')}</span>
                   </Link>
                 </div>
               )}
@@ -439,9 +597,37 @@ export function PublicLayout({ variant = 'app' }: PublicLayoutProps) {
         </div>
       )}
 
-      <main className="relative z-10 flex-1 flex flex-col">
-        <Outlet />
+      <main
+        className={`relative z-10 flex-1 flex flex-col ${
+          isIdCardRoute ? 'bg-transparent p-0 m-0' : ''
+        }`}
+      >
+        <Suspense
+          fallback={
+            <PageLoader
+              kind="wave"
+              caption={t('Loading Kannur City Police Sports Portal...')}
+            />
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
+
+      {showFooter && <PortalFooter />}
+
+      {/* Voluntary Change Password Modal */}
+      <PasswordChangeModal
+        open={changePasswordOpen && !user?.must_change_password}
+        mandatory={false}
+        onClose={() => setChangePasswordOpen(false)}
+      />
+
+      {/* Mandatory Password Replacement Gate (blocks booking/pass actions after Desk Reset) */}
+      <PasswordChangeModal open={Boolean(user?.must_change_password)} mandatory />
+
+      {/* Mandatory Govt / Police PEN Verification Gate (portaled to document.body) */}
+      <PendingApprovalGate />
     </div>
   );
 }

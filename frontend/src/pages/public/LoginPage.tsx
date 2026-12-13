@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowRight, Loader2, User } from 'lucide-react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertCircle, ArrowRight, Info, Loader2, User } from 'lucide-react';
 import { ApiError } from '@/api/client';
 import { AuthCardShell } from '@/components/home/AuthCardShell';
 import { PasswordInput } from '@/components/home/PasswordInput';
@@ -9,17 +9,25 @@ import { useLanguage } from '@/context/LanguageContext';
 import { authMockCredentials, authPageContent } from '@/data/mockData';
 import '@/styles/home.css';
 
+interface LoginLocationState {
+  from?: string;
+  sessionExpiredMessage?: string;
+}
+
 /**
  * Public Sign In screen (`/login`).
+ * Supports signing in with either registered Email Address or Username + Password.
  */
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { login } = useAuth();
+  const { login, sessionExpiredMessage, clearSessionExpiredMessage } = useAuth();
   const { t } = useLanguage();
   const initialErrorMode = searchParams.get('state') === 'error';
+  const routeState = (location.state as LoginLocationState | null) ?? null;
 
-  const [username, setUsername] = useState(
+  const [identifier, setIdentifier] = useState(
     initialErrorMode ? authMockCredentials.invalidDemoUsername : ''
   );
   const [password, setPassword] = useState(
@@ -27,9 +35,19 @@ export default function LoginPage() {
   );
   const [hasError, setHasError] = useState(initialErrorMode);
   const [errorMessage, setErrorMessage] = useState(authPageContent.signInErrorMessage);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(
+    routeState?.sessionExpiredMessage ?? sessionExpiredMessage ?? null
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
   const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
+
+  useEffect(() => {
+    const incomingNotice = routeState?.sessionExpiredMessage ?? sessionExpiredMessage ?? null;
+    if (incomingNotice) {
+      setSessionNotice(incomingNotice);
+    }
+  }, [routeState?.sessionExpiredMessage, sessionExpiredMessage]);
 
   useEffect(() => {
     if (!shaking) return;
@@ -48,8 +66,8 @@ export default function LoginPage() {
     e.preventDefault();
     if (isSubmitting) return;
 
-    const trimmedUsername = username.trim();
-    if (!trimmedUsername || !password) {
+    const trimmedIdentifier = identifier.trim();
+    if (!trimmedIdentifier || !password) {
       triggerError(authPageContent.signInErrorMessage);
       return;
     }
@@ -59,10 +77,22 @@ export default function LoginPage() {
 
     try {
       const signedInUser = await login({
-        username: trimmedUsername,
+        identifier: trimmedIdentifier,
         password,
       });
-      navigate(getRoleRedirectPath(signedInUser.role), { replace: true });
+      clearSessionExpiredMessage();
+      setSessionNotice(null);
+
+      const requestedFrom = routeState?.from;
+      const canReturnToRequested =
+        Boolean(requestedFrom) &&
+        requestedFrom !== '/login' &&
+        requestedFrom !== '/register' &&
+        (!requestedFrom!.startsWith('/admin') || signedInUser.role === 'STAFF_ADMIN');
+
+      navigate(canReturnToRequested ? requestedFrom! : getRoleRedirectPath(signedInUser.role), {
+        replace: true,
+      });
     } catch (error) {
       const message =
         error instanceof ApiError ? error.message : authPageContent.signInErrorMessage;
@@ -87,13 +117,24 @@ export default function LoginPage() {
         onSubmit={handleSubmit}
         noValidate
       >
-          {/* Field: Name or Username */}
+        {/* Session Expired / Re-login Prompt Banner */}
+        {sessionNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-[12px] bg-amber-50 border border-amber-200/90 px-3.5 py-2.5 text-[12.5px] text-amber-950 font-medium leading-relaxed"
+          >
+            <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>{sessionNotice}</span>
+          </div>
+        )}
+
+        {/* Field: Email or Username */}
         <div className="flex flex-col">
           <label
             htmlFor="signin-username"
             className="text-[13px] font-semibold text-[#1E293B] tracking-[-0.005em] mb-1.5"
           >
-            {t('Name or Username', 'പേര് അല്ലെങ്കിൽ ഉപയോക്തൃനാമം')}
+            {t('Email or Username')}
           </label>
           <div className="relative flex items-center">
             <User
@@ -106,10 +147,10 @@ export default function LoginPage() {
               id="signin-username"
               type="text"
               autoComplete="username"
-              placeholder={t('Enter your full name or username', 'നിങ്ങളുടെ പേരോ ഉപയോക്തൃനാമമോ നൽകുക')}
-              value={username}
+              placeholder={t('name@example.com or @username')}
+              value={identifier}
               onChange={(e) => {
-                setUsername(e.target.value);
+                setIdentifier(e.target.value);
                 if (hasError) setHasError(false);
               }}
               className={`auth-input pl-10 pr-4 w-full ${hasError ? 'input-error' : ''}`}
@@ -120,23 +161,17 @@ export default function LoginPage() {
         {/* Field: Password + inline Forgot password action */}
         <PasswordInput
           id="signin-password"
-          label={t('Password', 'പാസ്‌വേഡ്')}
+          label={t('Password')}
           labelAction={
-            <button
-              type="button"
-              onClick={() =>
-                setNotice({
-                  title: t(authPageContent.forgotPasswordLabel, 'പാസ്‌വേഡ് മറന്നോ?'),
-                  message: authPageContent.forgotPasswordNotice,
-                })
-              }
+            <Link
+              to="/forgot-password"
               className="text-[12.5px] font-semibold text-[#165DF5] hover:text-[#0F50DC] hover:underline focus:outline-none rounded"
             >
-              {t(authPageContent.forgotPasswordLabel, 'പാസ്‌വേഡ് മറന്നോ?')}
-            </button>
+              {t(authPageContent.forgotPasswordLabel)}
+            </Link>
           }
           autoComplete="current-password"
-          placeholder={t('Enter your password', 'പാസ്‌വേഡ് നൽകുക')}
+          placeholder={t('Enter your password')}
           value={password}
           hasError={hasError}
           onChange={(val) => {
@@ -167,11 +202,11 @@ export default function LoginPage() {
           {isSubmitting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t('Signing in...', 'സൈൻ ഇൻ ചെയ്യുന്നു...')}</span>
+              <span>{t('Signing in...')}</span>
             </>
           ) : (
             <>
-              <span>{t(authPageContent.signInCtaLabel, 'സൈൻ ഇൻ ചെയ്യുക')}</span>
+              <span>{t(authPageContent.signInCtaLabel)}</span>
               <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
             </>
           )}

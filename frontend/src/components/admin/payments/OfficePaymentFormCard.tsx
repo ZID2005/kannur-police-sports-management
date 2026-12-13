@@ -1,11 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import type { ApiSettlementReceipt } from '@/api/client';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { ApiAdminFacility, ApiSettlementReceipt } from '@/api/client';
 import type { OfficePaymentFormValues, OfficeSelectOption } from '@/types/adminOps';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { computeClientGst, formatGstBadgeLabel } from '@/utils/gstCalc';
+import { formatIstDateTime } from '@/utils/istDate';
 
 interface OfficePaymentFormCardProps {
   defaultValues: OfficePaymentFormValues;
   facilityOptions: OfficeSelectOption[];
+  adminFacilities?: ApiAdminFacility[];
   modeOptions: OfficeSelectOption[];
   officerName: string;
   officerUsername: string;
@@ -29,6 +32,7 @@ function formatInr(value?: string | number | null): string {
 export function OfficePaymentFormCard({
   defaultValues,
   facilityOptions,
+  adminFacilities = [],
   modeOptions,
   officerName,
   officerUsername,
@@ -38,6 +42,43 @@ export function OfficePaymentFormCard({
 }: OfficePaymentFormCardProps) {
   const [formValues, setFormValues] = useState<OfficePaymentFormValues>(defaultValues);
   const [submitting, setSubmitting] = useState(false);
+
+  const selectedFacility = useMemo(
+    () => adminFacilities.find((f) => f.code === formValues.facilityCode) ?? null,
+    [adminFacilities, formValues.facilityCode]
+  );
+
+  const selectedTariffSummary = useMemo(() => {
+    if (!selectedFacility) return null;
+    const gstMode = selectedFacility.gst_mode ?? 'EXCLUSIVE';
+    const gstPct = selectedFacility.pricing.gst_percent;
+    const unit = selectedFacility.pricing.unit === 'per_month' ? '/mo' : '/hr';
+    const pubBase = selectedFacility.pricing.public_rate;
+    const govBase = selectedFacility.pricing.govt_rate;
+    const pubCalc = computeClientGst(pubBase, gstPct, gstMode);
+    const govCalc = computeClientGst(govBase, gstPct, gstMode);
+    const halfGstPct = selectedFacility.pricing.half_court_gst_percent ?? gstPct;
+    const halfPubCalc =
+      selectedFacility.is_partitionable && selectedFacility.pricing.half_court_public_rate != null
+        ? computeClientGst(selectedFacility.pricing.half_court_public_rate, halfGstPct, gstMode)
+        : null;
+    const halfGovCalc =
+      selectedFacility.is_partitionable && selectedFacility.pricing.half_court_govt_rate != null
+        ? computeClientGst(selectedFacility.pricing.half_court_govt_rate, halfGstPct, gstMode)
+        : null;
+    return {
+      gstMode,
+      gstPct,
+      halfGstPct,
+      unit,
+      pubBase,
+      govBase,
+      pubTotal: pubCalc.totalPayable,
+      govTotal: govCalc.totalPayable,
+      halfPubTotal: halfPubCalc ? halfPubCalc.totalPayable : null,
+      halfGovTotal: halfGovCalc ? halfGovCalc.totalPayable : null,
+    };
+  }, [selectedFacility]);
 
   useEffect(() => {
     setFormValues((prev) => ({
@@ -61,7 +102,7 @@ export function OfficePaymentFormCard({
   const handleReset = () => {
     setFormValues({
       ...defaultValues,
-      entryTimestamp: new Date().toLocaleString('en-IN'),
+      entryTimestamp: formatIstDateTime(new Date()),
     });
   };
 
@@ -135,7 +176,7 @@ export function OfficePaymentFormCard({
                 id="office-booking-ref"
                 type="text"
                 required
-                placeholder="e.g., KCP-SLT-2026-3002"
+                placeholder="e.g., KCP-2627-000008 or KCP-MEM-000002"
                 value={formValues.applicantRef}
                 onChange={(e) =>
                   setFormValues((prev) => ({ ...prev, applicantRef: e.target.value }))
@@ -206,7 +247,12 @@ export function OfficePaymentFormCard({
               />
             </div>
             <span className="text-[11.5px] text-slate-400">
-              Leave blank to apply official tariff + 18% GST
+              {selectedTariffSummary
+                ? `Leave blank to apply official tariff (${formatGstBadgeLabel(
+                    selectedTariffSummary.gstPct,
+                    selectedTariffSummary.gstMode
+                  )})`
+                : 'Leave blank to apply official live tariff & GST'}
             </span>
           </div>
 
@@ -281,6 +327,67 @@ export function OfficePaymentFormCard({
           </div>
         </div>
 
+        {/* Live Selected Facility Tariff Reference Strip */}
+        {selectedFacility && selectedTariffSummary && (
+          <div className="rounded-2xl bg-[#EFF5FF]/70 border border-[#DCE8FE] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[12.5px] tabular-nums">
+            <div className="flex items-center gap-2 text-[#0F172A] font-semibold">
+              <MaterialIcon name="payments" className="text-[17px] text-[#165DF5]" />
+              <span>Live Tariff ({selectedFacility.name}):</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
+              <span>
+                Public:{' '}
+                <strong className="text-[#0F172A]">
+                  {formatInr(selectedTariffSummary.pubBase)}
+                  {selectedTariffSummary.unit}
+                </strong>{' '}
+                <span className="text-slate-400">
+                  {selectedTariffSummary.gstMode === 'INCLUSIVE'
+                    ? `(${formatGstBadgeLabel(
+                        selectedTariffSummary.gstPct,
+                        selectedTariffSummary.gstMode
+                      )})`
+                    : `(${formatInr(selectedTariffSummary.pubTotal)} incl. ${selectedTariffSummary.gstPct}% GST)`}
+                </span>
+              </span>
+              <span>
+                Govt/Police:{' '}
+                <strong className="text-[#165DF5]">
+                  {formatInr(selectedTariffSummary.govBase)}
+                  {selectedTariffSummary.unit}
+                </strong>{' '}
+                <span className="text-slate-400">
+                  {selectedTariffSummary.gstMode === 'INCLUSIVE'
+                    ? `(${formatGstBadgeLabel(
+                        selectedTariffSummary.gstPct,
+                        selectedTariffSummary.gstMode
+                      )})`
+                    : `(${formatInr(selectedTariffSummary.govTotal)} incl. ${selectedTariffSummary.gstPct}% GST)`}
+                </span>
+              </span>
+              {selectedTariffSummary.halfPubTotal !== null &&
+                selectedTariffSummary.halfGovTotal !== null && (
+                  <span>
+                    Half-Court:{' '}
+                    <strong className="text-[#0F172A]">
+                      {formatInr(selectedTariffSummary.halfPubTotal)}
+                    </strong>{' '}
+                    Pub /{' '}
+                    <strong className="text-[#165DF5]">
+                      {formatInr(selectedTariffSummary.halfGovTotal)}
+                    </strong>{' '}
+                    Govt (
+                    {formatGstBadgeLabel(
+                      selectedTariffSummary.halfGstPct,
+                      selectedTariffSummary.gstMode
+                    )}
+                    )
+                  </span>
+                )}
+            </div>
+          </div>
+        )}
+
         {/* Footer Actions */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-100">
           <div className="flex items-center gap-2 text-slate-500">
@@ -343,11 +450,10 @@ export function OfficePaymentFormCard({
 
             <div className="flex items-center gap-2 flex-wrap">
               <span
-                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                  lastReceipt.user_category === 'GOVT_PERSONNEL'
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${lastReceipt.user_category === 'GOVT_PERSONNEL'
                     ? 'bg-[#EFF5FF] text-[#165DF5] border-[#DCE8FE]'
                     : 'bg-white text-slate-600 border-slate-200'
-                }`}
+                  }`}
               >
                 {lastReceipt.user_category === 'GOVT_PERSONNEL' ? 'Govt / Police' : 'Public'}
               </span>
@@ -355,7 +461,7 @@ export function OfficePaymentFormCard({
                 Office Settled
               </span>
               <span className="text-[11.5px] text-slate-500 tabular-nums">
-                {new Date(lastReceipt.issued_at).toLocaleString('en-IN')}
+                {formatIstDateTime(lastReceipt.issued_at)} IST
               </span>
               {onDismissReceipt && (
                 <button
@@ -387,11 +493,10 @@ export function OfficePaymentFormCard({
                   : ''}
               </span>
               <span
-                className={`text-[14px] font-bold ${
-                  Number(lastReceipt.pricing_breakdown.concession_discount) > 0
+                className={`text-[14px] font-bold ${Number(lastReceipt.pricing_breakdown.concession_discount) > 0
                     ? 'text-emerald-700'
                     : 'text-slate-400'
-                }`}
+                  }`}
               >
                 {Number(lastReceipt.pricing_breakdown.concession_discount) > 0
                   ? `−${formatInr(lastReceipt.pricing_breakdown.concession_discount)}`

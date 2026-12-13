@@ -18,7 +18,7 @@
   body {
     margin: 0;
     padding: 0;
-    font-family: 'Inter', 'Noto Sans Malayalam', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
   }
   body {
     background-color: #f7f9fc;
@@ -32,7 +32,7 @@
   h2,
   h3,
   .font-display {
-    font-family: 'Plus Jakarta Sans', 'Noto Sans Malayalam', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
   }
   ::selection {
     background: #dbeafe;
@@ -193,5 +193,216 @@
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+}
+
+/* Global Print / Save-as-PDF Layout — renders receipts cleanly on Page 1 with zero blank leading page */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Collapse min-h-screen / flex-1 app shells so no empty viewport-tall box pushes receipts to Page 2 */
+  #root,
+  .kcp-app-shell,
+  .min-h-screen {
+    position: static !important;
+    display: block !important;
+    min-height: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  main,
+  .bookings-page-container,
+  .bookings-page-container > div {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Hide portal footer in printed receipts and PDFs */
+  .kcp-portal-footer {
+    display: none !important;
+  }
+
+  /* When the Booking Receipt modal/drawer portal is open, hide the entire background app completely */
+  body.kcp-receipt-drawer-open > #root,
+  body.kcp-receipt-drawer-open > :not(.kcp-receipt-portal) {
+    display: none !important;
+  }
+
+  body.kcp-receipt-drawer-open {
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.kcp-receipt-drawer-open .kcp-receipt-portal {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: auto !important;
+    bottom: auto !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body.kcp-receipt-drawer-open .kcp-receipt-drawer-panel {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.kcp-receipt-drawer-open .kcp-receipt-drawer-body {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .receipt-print-sheet {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  /* When the Admin User ID Card modal portal is open, isolate the printable ID card sheet cleanly on Page 1 */
+  body.kcp-id-card-modal-open > #root,
+  body.kcp-id-card-modal-open > :not(.kcp-id-card-portal) {
+    display: none !important;
+  }
+
+  body.kcp-id-card-modal-open {
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.kcp-id-card-modal-open .kcp-id-card-portal {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: auto !important;
+    bottom: auto !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body.kcp-id-card-modal-open .kcp-id-card-backdrop,
+  body.kcp-id-card-modal-open .kcp-id-card-chrome {
+    display: none !important;
+  }
+
+  body.kcp-id-card-modal-open .kcp-id-card-modal-panel,
+  body.kcp-id-card-modal-open .kcp-id-card-modal-body {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .id-card-print-sheet {
+    position: static !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    padding: 2mm 0 0 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .id-card-print-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 16px !important;
+    max-width: 660px !important;
+    margin: 0 auto !important;
   }
 }

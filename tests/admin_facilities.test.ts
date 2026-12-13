@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
+import { getIndianFinancialYearCodeIst } from '../src/utils/time';
 import { createInMemoryPrisma } from '../src/config/inMemoryDb';
-import { formatDateOnly } from '../src/utils/time';
+import { formatDateOnly, getTodayIstDateStr, parseDateOnly } from '../src/utils/time';
 
 let activeDb = createInMemoryPrisma();
 
@@ -28,7 +29,10 @@ async function loginAs(username: string, password: string): Promise<string[]> {
 }
 
 describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboard KPI Sync', () => {
-  const todayStr = formatDateOnly(new Date());
+  const todayStr = getTodayIstDateStr();
+  const tomorrowDt = parseDateOnly(todayStr);
+  tomorrowDt.setUTCDate(tomorrowDt.getUTCDate() + 1);
+  const tomorrowStr = formatDateOnly(tomorrowDt);
 
   beforeEach(() => {
     activeDb = createInMemoryPrisma();
@@ -48,22 +52,28 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
     expect(res.body.data.summary.active_facilities).toBe(4);
     expect(res.body.data.summary.total_facilities).toBe(4);
 
-    // Ensure every facility has a clean operational description, valid pricing, and 17 hourly slots
+    // Ensure every facility has a clean operational description, valid pricing, and exact DO slot counts
+    const expectedSlotCounts: Record<string, number> = {
+      SYNTHETIC_TRACK: 2,
+      FOOTBALL_GROUND: 16,
+      POLICE_TURF: 18,
+      BADMINTON_COURT: 7,
+    };
     for (const fac of res.body.data.facilities) {
       const desc = String(fac.description ?? '').trim();
       expect(desc.length).toBeGreaterThan(20);
       expect(fac.pricing.public_rate).toBeGreaterThan(0);
       expect(fac.pricing.govt_rate).toBeGreaterThan(0);
-      expect(fac.slots.length).toBe(17); // 05:00 - 22:00 hourly
+      expect(fac.slots.length).toBe(expectedSlotCounts[fac.code]);
     }
 
     // Verify Police Turf live occupancy for seeded today's bookings & blocks
     const turf = res.body.data.facilities.find((f: any) => f.code === 'POLICE_TURF');
     expect(turf).toBeDefined();
-    expect(turf.pricing.public_rate).toBe(1400);
-    expect(turf.pricing.govt_rate).toBe(900);
-    expect(turf.pricing.half_court_public_rate).toBe(800);
-    expect(turf.pricing.half_court_govt_rate).toBe(500);
+    expect(turf.pricing.public_rate).toBe(1000);
+    expect(turf.pricing.govt_rate).toBe(1000);
+    expect(turf.pricing.half_court_public_rate).toBe(750);
+    expect(turf.pricing.half_court_govt_rate).toBe(750);
 
     // 17:00-18:00 FULL booking -> booked_count = 2 / 2, status = FULL
     const slot17 = turf.slots.find((s: any) => s.start_time === '17:00');
@@ -121,7 +131,9 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
       .set('Cookie', adminCookie);
     expect(dashMaint.body.data.kpis.active_facilities_count).toBe(3);
     expect(dashMaint.body.data.kpis.maintenance_facilities_count).toBe(1);
-    expect(dashMaint.body.data.kpis.todays_total_slots_count).toBe(totalSlotsBefore - 17);
+    expect(dashMaint.body.data.kpis.todays_total_slots_count).toBe(
+      totalSlotsBefore - badminton.slots.length
+    );
 
     // Citizen booking attempt on a MAINTENANCE facility must be rejected with 409 FACILITY_UNAVAILABLE
     const blockedBookingRes = await request(app)
@@ -129,16 +141,16 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
       .set('Cookie', citizenCookie)
       .send({
         facility_code: 'BADMINTON_COURT',
-        booking_date: todayStr,
-        start_time: '11:00',
-        end_time: '12:00',
+        booking_date: tomorrowStr,
+        start_time: '06:30',
+        end_time: '08:00',
       });
     expect(blockedBookingRes.status).toBe(409);
     expect(blockedBookingRes.body.errorCode).toBe('FACILITY_UNAVAILABLE');
 
-    // Public slots endpoint masks slots as ALREADY_BOOKED while under maintenance
+    // Public slots endpoint masks upcoming slots as ALREADY_BOOKED while under maintenance
     const publicSlotsRes = await request(app).get(
-      `/api/facilities/BADMINTON_COURT/slots?date=${todayStr}`
+      `/api/facilities/BADMINTON_COURT/slots?date=${tomorrowStr}`
     );
     expect(publicSlotsRes.status).toBe(200);
     expect(
@@ -351,7 +363,7 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
     expect(conflictBlockRes.body.errorCode).toBe('CONFIRMED_BOOKING_CONFLICT');
 
     // Blocking an unbooked slot as RESERVED_DEPARTMENT succeeds with reason
-    const openSlot = badminton.slots.find((s: any) => s.start_time === '12:00');
+    const openSlot = badminton.slots.find((s: any) => s.start_time === '09:30');
     const deptReserveRes = await request(app)
       .patch(`/api/admin/facilities/${badminton.id}/slots/${openSlot.id}/block`)
       .set('Cookie', adminCookie)
@@ -376,7 +388,7 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
       (f: any) => f.code === 'FOOTBALL_GROUND'
     );
 
-    // 06:00-07:00 on Football Ground has a seeded CONFIRMED booking (KCP-SLT-2026-3003)
+    // 06:00-07:00 on Football Ground has a seeded CONFIRMED booking (KCP-<FY>-000003)
     const bookedSlot = football.slots.find((s: any) => s.start_time === '06:00');
     expect(bookedSlot.active_bookings_count).toBeGreaterThan(0);
 
@@ -386,7 +398,7 @@ describe('Admin Facilities & Slot Manager (/api/admin/facilities) + Live Dashboa
 
     expect(deleteBookedRes.status).toBe(409);
     expect(deleteBookedRes.body.errorCode).toBe('SLOT_HAS_ACTIVE_BOOKINGS');
-    expect(deleteBookedRes.body.message).toContain('KCP-SLT-2026-3003');
+    expect(deleteBookedRes.body.message).toContain(`KCP-${getIndianFinancialYearCodeIst()}-000003`);
 
     // Verify booked slot still exists
     const scheduleCheck = await request(app)

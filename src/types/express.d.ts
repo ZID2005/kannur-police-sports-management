@@ -1,4 +1,4 @@
-import { AccountStatus, UserRole } from '@prisma/client';
+import { AccountStatus, GovtVerificationStatus, UserRole } from '@prisma/client';
 
 export interface AuthenticatedUser {
   id: string;
@@ -7,7 +7,10 @@ export interface AuthenticatedUser {
   email: string | null;
   role: UserRole;
   account_status: AccountStatus;
+  govtVerificationStatus: GovtVerificationStatus;
   profile_photo_url: string | null;
+  token_version: number;
+  must_change_password: boolean;
 }
 
 declare global {

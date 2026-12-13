@@ -1,5 +1,6 @@
 import type { ApiAdminFacility, FacilityOperationalStatus } from '@/api/client';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { formatGstBadgeLabel } from '@/utils/gstCalc';
 
 interface FacilityDirectoryCardProps {
   facility: ApiAdminFacility;
@@ -8,6 +9,7 @@ interface FacilityDirectoryCardProps {
   delayMs?: number;
   onSelect: (facilityId: string) => void;
   onEdit: (facility: ApiAdminFacility) => void;
+  onEditTariffs: (facility: ApiAdminFacility) => void;
 }
 
 const SHORT_VENUE_NAMES: Record<string, string> = {
@@ -72,11 +74,17 @@ export function FacilityDirectoryCard({
   delayMs = 0,
   onSelect,
   onEdit,
+  onEditTariffs,
 }: FacilityDirectoryCardProps) {
   const statusStyle = getStatusBadgeStyle(facility.operational_status);
   const iconName = getFacilityIcon(facility.code, facility.category);
   const displayName = getConciseFacilityName(facility);
-  const rateSuffix = facility.pricing.unit === 'per_month' ? '/mo' : '/hr';
+  const rateSuffix =
+    facility.pricing.unit === 'per_6_months'
+      ? '/6 mo'
+      : facility.pricing.unit === 'per_month' || facility.pricing.unit === 'per_slot'
+        ? '/mo'
+        : '/hr';
   const utilizationPct = Math.min(100, Math.max(0, facility.stats.utilization_rate));
 
   return (
@@ -166,7 +174,11 @@ export function FacilityDirectoryCard({
         <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
           <div className="flex flex-col">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
-              Tariff
+              Tariff ·{' '}
+              {formatGstBadgeLabel(
+                facility.pricing.gst_percent,
+                facility.gst_mode ?? facility.pricing.gst_mode ?? 'EXCLUSIVE'
+              )}
             </span>
             <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
               <span className="text-[14px] font-bold text-[#0F172A]">
@@ -183,10 +195,10 @@ export function FacilityDirectoryCard({
 
           <div className="flex flex-col items-end shrink-0">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
-              Capacity
+              {facility.booking_lock_mode === 'SHARED_CAPACITY' ? 'Shared Cap' : 'Capacity'}
             </span>
             <span className="text-[13px] font-semibold text-slate-700 mt-0.5 tabular-nums">
-              {facility.max_capacity_per_slot}
+              {facility.slot_capacity ?? facility.max_capacity_per_slot}
               <span className="text-[11.5px] font-normal text-slate-400 ml-1">
                 {facility.booking_mode === 'MONTHLY_MEMBERSHIP_ONLY' ? 'runners' : '/ slot'}
               </span>
@@ -195,8 +207,8 @@ export function FacilityDirectoryCard({
         </div>
       </div>
 
-      {/* Footer Occupancy Progress */}
-      <div className="flex flex-col gap-2 pt-2.5 border-t border-slate-100">
+      {/* Footer Occupancy Progress + Edit Pricing / Tariffs Action */}
+      <div className="flex flex-col gap-2.5 pt-2.5 border-t border-slate-100">
         <div className="flex items-center justify-between text-[12px] tabular-nums">
           <span className="text-slate-500 font-medium">
             {facility.stats.open_slots} open
@@ -220,6 +232,18 @@ export function FacilityDirectoryCard({
             style={{ width: `${utilizationPct}%` }}
           />
         </div>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onEditTariffs(facility);
+          }}
+          className="w-full h-8 px-3 rounded-xl bg-[#EFF5FF]/80 hover:bg-[#EFF5FF] border border-[#DCE8FE] text-[#165DF5] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <MaterialIcon name="payments" className="text-[15px]" />
+          <span>Edit Pricing / Tariffs</span>
+        </button>
       </div>
     </div>
   );

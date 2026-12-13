@@ -25,7 +25,7 @@ export const settlePaymentSchema = z
       .optional(),
     base_amount: z.coerce
       .number()
-      .positive('base_amount must be greater than 0.')
+      .nonnegative('base_amount cannot be negative.')
       .optional(),
     gst_amount: z.coerce
       .number()
@@ -33,7 +33,7 @@ export const settlePaymentSchema = z
       .optional(),
     total_amount: z.coerce
       .number()
-      .positive('total_amount must be greater than 0.')
+      .nonnegative('total_amount cannot be negative.')
       .optional(),
   })
   .strict()
@@ -66,7 +66,7 @@ export const officeReceiptSchema = z
       .optional(),
     base_amount: z.coerce
       .number()
-      .positive('base_amount must be greater than 0.')
+      .nonnegative('base_amount cannot be negative.')
       .optional(),
     gst_amount: z.coerce
       .number()
@@ -74,7 +74,7 @@ export const officeReceiptSchema = z
       .optional(),
     total_amount: z.coerce
       .number()
-      .positive('total_amount must be greater than 0.')
+      .nonnegative('total_amount cannot be negative.')
       .optional(),
     treasury_challan_no: z
       .string()
@@ -120,6 +120,27 @@ export const adminPaymentFilterSchema = z
   })
   .strict();
 
+export const verifyRazorpayPaymentSchema = z
+  .object({
+    razorpay_order_id: z
+      .string({ required_error: 'razorpay_order_id is required.' })
+      .trim()
+      .min(3, 'razorpay_order_id is invalid.')
+      .max(128, 'razorpay_order_id cannot exceed 128 characters.'),
+    razorpay_payment_id: z
+      .string({ required_error: 'razorpay_payment_id is required.' })
+      .trim()
+      .min(3, 'razorpay_payment_id is invalid.')
+      .max(128, 'razorpay_payment_id cannot exceed 128 characters.'),
+    razorpay_signature: z
+      .string({ required_error: 'razorpay_signature is required.' })
+      .trim()
+      .min(10, 'razorpay_signature is invalid.')
+      .max(256, 'razorpay_signature cannot exceed 256 characters.'),
+  })
+  .strict();
+
 export type SettlePaymentInput = z.infer<typeof settlePaymentSchema>;
 export type OfficeReceiptInput = z.infer<typeof officeReceiptSchema>;
 export type AdminPaymentFilterQuery = z.infer<typeof adminPaymentFilterSchema>;
+export type VerifyRazorpayPaymentInput = z.infer<typeof verifyRazorpayPaymentSchema>;

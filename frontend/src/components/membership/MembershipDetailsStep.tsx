@@ -37,7 +37,7 @@ export function MembershipDetailsStep({
   onUpdateField,
   onContinue,
 }: MembershipDetailsStepProps) {
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
   const isGovt = user?.role === 'GOVT_PERSONNEL';
 
   return (
@@ -45,16 +45,13 @@ export function MembershipDetailsStep({
       {/* Header */}
       <div className="flex flex-col gap-1.5">
         <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#165DF5]">
-          {t('Step 1 of 3 • Member Onboarding', 'ഘട്ടം 1 / 3 • അംഗ വിവരങ്ങൾ')}
+          {t('Step 1 of 3 • Member Onboarding')}
         </p>
         <h1 className="font-display text-[28px] sm:text-[34px] font-extrabold text-[#0F172A] tracking-[-0.03em] leading-[1.1]">
-          {t('Member Onboarding Details', 'അംഗത്വ വ്യക്തിഗത വിവരങ്ങൾ')}
+          {t('Member Onboarding Details')}
         </h1>
         <p className="text-[14px] text-[#475569]">
-          {t(
-            'Provide your personal demographics, residential address, and track training purpose. Fields marked * are required and saved to your profile.',
-            'നിങ്ങളുടെ വ്യക്തിഗത വിവരങ്ങളും മേൽവിലാസവും ട്രാക്ക് ഉപയോഗ ലക്ഷ്യവും നൽകുക. * അടയാളപ്പെടുത്തിയവ നിർബന്ധമാണ്.',
-          )}
+          {t('Provide your personal demographics, residential address, and track training purpose. Fields marked * are required and saved to your profile.')}
         </p>
       </div>
 
@@ -67,7 +64,7 @@ export function MembershipDetailsStep({
             </span>
             <div className="min-w-0">
               <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
-                {t('Member Account (From Sign-Up)', 'അംഗ അക്കൗണ്ട് (രജിസ്ട്രേഷൻ പ്രകാരം)')}
+                {t('Member Account (From Sign-Up)')}
               </span>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
                 <span className="font-display text-[17px] font-extrabold text-[#0F172A] truncate">
@@ -88,8 +85,8 @@ export function MembershipDetailsStep({
             >
               {isGovt ? <ShieldCheck className="w-3.5 h-3.5" /> : <Users className="w-3.5 h-3.5" />}
               {isGovt
-                ? t('Govt / Police Personnel', 'സർക്കാർ / പോലീസ്')
-                : t('General Public', 'പൊതുജനം')}
+                ? t('Govt / Police Personnel')
+                : t('General Public')}
             </span>
           </div>
         </div>
@@ -97,13 +94,10 @@ export function MembershipDetailsStep({
         <div className="rounded-[22px] bg-blue-50/80 border border-blue-200/80 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-[14px] font-bold text-[#0F172A]">
-              {t('Sign in to save your onboarding details', 'വിവരങ്ങൾ സേവ് ചെയ്യാൻ സൈൻ ഇൻ ചെയ്യുക')}
+              {t('Sign in to save your onboarding details')}
             </p>
             <p className="text-[13px] text-[#475569] mt-0.5">
-              {t(
-                'Your account name and category (General Public vs. Govt / Police) are auto-filled from your Kannur City Police Sports account.',
-                'നിങ്ങളുടെ പേരും വിഭാഗവും അക്കൗണ്ടിൽ നിന്ന് സ്വയം പൂരിപ്പിക്കപ്പെടും.',
-              )}
+              {t('Your account name and category (General Public vs. Govt / Police) are auto-filled from your Kannur City Police Sports account.')}
             </p>
           </div>
           <Link
@@ -111,7 +105,7 @@ export function MembershipDetailsStep({
             state={{ from: '/membership' }}
             className="btn-primary !h-10 px-5 text-[13.5px] inline-flex items-center justify-center shrink-0"
           >
-            {t('Sign in', 'സൈൻ ഇൻ')}
+            {t('Sign in')}
           </Link>
         </div>
       )}
@@ -125,14 +119,14 @@ export function MembershipDetailsStep({
               <User className="w-4 h-4" />
             </span>
             <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-              {t('Personal Details', 'വ്യക്തിഗത വിവരങ്ങൾ')}
+              {t('Personal Details')}
             </h2>
           </div>
 
           {/* Gender Segmented Control */}
           <div className="flex flex-col gap-1.5">
             <label className="text-[13px] font-semibold text-[#1E293B]">
-              {t('Gender', 'ലിംഗം')} <span className="text-[#DC2626]">*</span>
+              {t('Gender')} <span className="text-[#DC2626]">*</span>
             </label>
             <div
               role="radiogroup"
@@ -156,7 +150,7 @@ export function MembershipDetailsStep({
                         : 'text-[#475569] hover:text-[#0F172A] hover:bg-white/70'
                     }`}
                   >
-                    {lang === 'ML' ? opt.labelMl : opt.label}
+                    {opt.label}
                   </button>
                 );
               })}
@@ -169,7 +163,7 @@ export function MembershipDetailsStep({
           {/* Date of Birth */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="onboard-dob" className="text-[13px] font-semibold text-[#1E293B]">
-              {t('Date of Birth', 'ജനനത്തീയതി')} <span className="text-[#DC2626]">*</span>
+              {t('Date of Birth')} <span className="text-[#DC2626]">*</span>
             </label>
             <div className="relative flex items-center">
               <Calendar className="w-4 h-4 text-[#94A3B8] absolute left-3.5 pointer-events-none" />
@@ -194,9 +188,9 @@ export function MembershipDetailsStep({
           {/* Father's or Mother's Name (Optional) */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="onboard-parent" className="text-[13px] font-semibold text-[#1E293B]">
-              {t("Father's or Mother's Name", 'പിതാവിന്റെ / മാതാവിന്റെ പേര്')}{' '}
+              {t("Father's or Mother's Name")}{' '}
               <span className="text-[11.5px] font-normal text-[#64748B]">
-                ({t('Optional', 'ഓപ്ഷണൽ')})
+                ({t('Optional')})
               </span>
             </label>
             <input
@@ -205,7 +199,7 @@ export function MembershipDetailsStep({
               type="text"
               value={formData.parentName}
               onChange={(e) => onUpdateField('parentName', e.target.value)}
-              placeholder={t('e.g. Sreedharan Nair', 'ഉദാ. ശ്രീധരൻ നായർ')}
+              placeholder={t('e.g. Sreedharan Nair')}
               className="membership-input px-3.5"
             />
           </div>
@@ -219,7 +213,7 @@ export function MembershipDetailsStep({
                 <MapPin className="w-4 h-4" />
               </span>
               <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-                {t('Residential Address', 'താമസ വിലാസം')}
+                {t('Residential Address')}
               </h2>
             </div>
 
@@ -229,7 +223,7 @@ export function MembershipDetailsStep({
                 htmlFor="onboard-present-address"
                 className="text-[13px] font-semibold text-[#1E293B]"
               >
-                {t('House / Street Address', 'വീട് / തെരുവ് വിലാസം')}{' '}
+                {t('House / Street Address')}{' '}
                 <span className="text-[#DC2626]">*</span>
               </label>
               <textarea
@@ -238,10 +232,7 @@ export function MembershipDetailsStep({
                 rows={2}
                 value={formData.presentAddress}
                 onChange={(e) => onUpdateField('presentAddress', e.target.value)}
-                placeholder={t(
-                  'House / Flat No., Building, Street Name',
-                  'വീട്ട് / ഫ്ലാറ്റ് നമ്പർ, തെരുവിന്റെ പേര്',
-                )}
+                placeholder={t('House / Flat No., Building, Street Name')}
                 aria-invalid={Boolean(errors.presentAddress)}
                 className={`membership-textarea p-3 leading-relaxed resize-none ${
                   errors.presentAddress ? 'membership-input-error' : ''
@@ -261,7 +252,7 @@ export function MembershipDetailsStep({
                   htmlFor="onboard-locality"
                   className="text-[13px] font-semibold text-[#1E293B]"
                 >
-                  {t('Locality / City', 'സ്ഥലം / നഗരം')} <span className="text-[#DC2626]">*</span>
+                  {t('Locality / City')} <span className="text-[#DC2626]">*</span>
                 </label>
                 <input
                   id="onboard-locality"
@@ -269,7 +260,7 @@ export function MembershipDetailsStep({
                   type="text"
                   value={formData.cityLocality}
                   onChange={(e) => onUpdateField('cityLocality', e.target.value)}
-                  placeholder={t('e.g. Thottada, Kannur', 'ഉദാ. തോട്ടട, കണ്ണൂർ')}
+                  placeholder={t('e.g. Thottada, Kannur')}
                   aria-invalid={Boolean(errors.cityLocality)}
                   className={`membership-input px-3.5 ${
                     errors.cityLocality ? 'membership-input-error' : ''
@@ -284,7 +275,7 @@ export function MembershipDetailsStep({
 
               <div className="sm:col-span-5 flex flex-col gap-1.5">
                 <label htmlFor="onboard-pin" className="text-[13px] font-semibold text-[#1E293B]">
-                  {t('PIN Code', 'പിൻ കോഡ്')} <span className="text-[#DC2626]">*</span>
+                  {t('PIN Code')} <span className="text-[#DC2626]">*</span>
                 </label>
                 <input
                   id="onboard-pin"
@@ -315,7 +306,7 @@ export function MembershipDetailsStep({
                   htmlFor="onboard-permanent-address"
                   className="text-[13px] font-semibold text-[#1E293B]"
                 >
-                  {t('Permanent Address', 'സ്ഥിര വിലാസം')} <span className="text-[#DC2626]">*</span>
+                  {t('Permanent Address')} <span className="text-[#DC2626]">*</span>
                 </label>
                 <textarea
                   id="onboard-permanent-address"
@@ -323,10 +314,7 @@ export function MembershipDetailsStep({
                   rows={2}
                   value={formData.permanentAddress}
                   onChange={(e) => onUpdateField('permanentAddress', e.target.value)}
-                  placeholder={t(
-                    'Enter full permanent address with locality and PIN code',
-                    'സ്ഥിര വിലാസം, സ്ഥലം, പിൻ കോഡ് എന്നിവ നൽകുക',
-                  )}
+                  placeholder={t('Enter full permanent address with locality and PIN code')}
                   aria-invalid={Boolean(errors.permanentAddress)}
                   className={`membership-textarea p-3 leading-relaxed resize-none ${
                     errors.permanentAddress ? 'membership-input-error' : ''
@@ -344,10 +332,7 @@ export function MembershipDetailsStep({
           {/* Same-as-present Toggle */}
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
             <span className="text-[13px] font-medium text-[#334155]">
-              {t(
-                'Permanent address is the same as present address',
-                'സ്ഥിര വിലാസവും താമസ വിലാസവും ഒന്നുതന്നെയാണ്',
-              )}
+              {t('Permanent address is the same as present address')}
             </span>
             <button
               type="button"
@@ -375,11 +360,11 @@ export function MembershipDetailsStep({
                 <Building2 className="w-4 h-4" />
               </span>
               <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-                {t('Department / Office Details', 'വകുപ്പ് / ഓഫീസ് വിവരങ്ങൾ')}
+                {t('Department / Office Details')}
               </h2>
             </div>
             <span className="px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[11px] font-bold text-[#0F50DC]">
-              {t('Govt / Police Category', 'സർക്കാർ / പോലീസ് വിഭാഗം')}
+              {t('Govt / Police Category')}
             </span>
           </div>
 
@@ -389,7 +374,7 @@ export function MembershipDetailsStep({
                 htmlFor="onboard-designation"
                 className="text-[13px] font-semibold text-[#1E293B]"
               >
-                {t('Designation / Rank', 'തസ്തിക')} <span className="text-[#DC2626]">*</span>
+                {t('Designation / Rank')} <span className="text-[#DC2626]">*</span>
               </label>
               <input
                 id="onboard-designation"
@@ -397,7 +382,7 @@ export function MembershipDetailsStep({
                 type="text"
                 value={formData.designation}
                 onChange={(e) => onUpdateField('designation', e.target.value)}
-                placeholder={t('e.g. Sub-Inspector of Police', 'ഉദാ. സബ് ഇൻസ്പെക്ടർ')}
+                placeholder={t('e.g. Sub-Inspector of Police')}
                 aria-invalid={Boolean(errors.designation)}
                 className={`membership-input px-3.5 ${
                   errors.designation ? 'membership-input-error' : ''
@@ -413,7 +398,7 @@ export function MembershipDetailsStep({
                 htmlFor="onboard-office-address"
                 className="text-[13px] font-semibold text-[#1E293B]"
               >
-                {t('Office / Station Address', 'ഓഫീസ് / സ്റ്റേഷൻ വിലാസം')}{' '}
+                {t('Office / Station Address')}{' '}
                 <span className="text-[#DC2626]">*</span>
               </label>
               <input
@@ -422,10 +407,7 @@ export function MembershipDetailsStep({
                 type="text"
                 value={formData.officeAddress}
                 onChange={(e) => onUpdateField('officeAddress', e.target.value)}
-                placeholder={t(
-                  'e.g. District Police Office, South Bazaar, Kannur',
-                  'ഉദാ. ജില്ലാ പോലീസ് ഓഫീസ്, കണ്ണൂർ',
-                )}
+                placeholder={t('e.g. District Police Office, South Bazaar, Kannur')}
                 aria-invalid={Boolean(errors.officeAddress)}
                 className={`membership-input px-3.5 ${
                   errors.officeAddress ? 'membership-input-error' : ''
@@ -448,13 +430,13 @@ export function MembershipDetailsStep({
             <Sparkles className="w-4 h-4" />
           </span>
           <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
-            {t('Track Use & Athletic Profile', 'ട്രാക്ക് ഉപയോഗവും കായിക വിവരങ്ങളും')}
+            {t('Track Use & Athletic Profile')}
           </h2>
         </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="onboard-purpose" className="text-[13px] font-semibold text-[#1E293B]">
-            {t('Purpose of using the Synthetic Track', 'സിന്തറ്റിക് ട്രാക്ക് ഉപയോഗിക്കുന്നതിന്റെ ലക്ഷ്യം')}{' '}
+            {t('Purpose of using the Synthetic Track')}{' '}
             <span className="text-[#DC2626]">*</span>
           </label>
           <input
@@ -463,10 +445,7 @@ export function MembershipDetailsStep({
             type="text"
             value={formData.trackPurpose}
             onChange={(e) => onUpdateField('trackPurpose', e.target.value)}
-            placeholder={t(
-              'e.g. Daily fitness conditioning, sprint drills, marathon preparation',
-              'ഉദാ. ദിനസരി ഫിറ്റ്നസ് പരിശീലനം, മാരത്തൺ തയ്യാറെടുപ്പ്',
-            )}
+            placeholder={t('e.g. Daily fitness conditioning, sprint drills, marathon preparation')}
             aria-invalid={Boolean(errors.trackPurpose)}
             className={`membership-input px-3.5 ${
               errors.trackPurpose ? 'membership-input-error' : ''
@@ -480,7 +459,7 @@ export function MembershipDetailsStep({
         {/* Registered Sportsperson Switch */}
         <div className="flex items-center justify-between gap-3 pt-1">
           <span className="text-[13.5px] font-semibold text-[#1E293B]">
-            {t('I am a registered sportsperson', 'ഞാൻ രജിസ്റ്റർ ചെയ്ത കായികതാരമാണ്')}
+            {t('I am a registered sportsperson')}
           </span>
           <button
             type="button"
@@ -503,7 +482,7 @@ export function MembershipDetailsStep({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="onboard-sport" className="text-[13px] font-semibold text-[#1E293B]">
-                {t('Sport / Discipline', 'കായിക ഇനം')} <span className="text-[#DC2626]">*</span>
+                {t('Sport / Discipline')} <span className="text-[#DC2626]">*</span>
               </label>
               <input
                 id="onboard-sport"
@@ -511,7 +490,7 @@ export function MembershipDetailsStep({
                 type="text"
                 value={formData.sportDiscipline}
                 onChange={(e) => onUpdateField('sportDiscipline', e.target.value)}
-                placeholder={t('e.g. Athletics, 400m Sprint', 'ഉദാ. അത്‌ലറ്റിക്സ്')}
+                placeholder={t('e.g. Athletics, 400m Sprint')}
                 aria-invalid={Boolean(errors.sportDiscipline)}
                 className={`membership-input px-3.5 ${
                   errors.sportDiscipline ? 'membership-input-error' : ''
@@ -529,9 +508,9 @@ export function MembershipDetailsStep({
                 htmlFor="onboard-association"
                 className="text-[13px] font-semibold text-[#1E293B]"
               >
-                {t('Association or Event Details', 'അസോസിയേഷൻ / മത്സര വിവരങ്ങൾ')}{' '}
+                {t('Association or Event Details')}{' '}
                 <span className="text-[11.5px] font-normal text-[#64748B]">
-                  ({t('Optional', 'ഓപ്ഷണൽ')})
+                  ({t('Optional')})
                 </span>
               </label>
               <input
@@ -540,10 +519,7 @@ export function MembershipDetailsStep({
                 type="text"
                 value={formData.associationDetails}
                 onChange={(e) => onUpdateField('associationDetails', e.target.value)}
-                placeholder={t(
-                  'e.g. Kerala State Athletics Association',
-                  'ഉദാ. കേരള സ്റ്റേറ്റ് അത്‌ലറ്റിക്സ് അസോസിയേഷൻ',
-                )}
+                placeholder={t('e.g. Kerala State Athletics Association')}
                 className="membership-input px-3.5"
               />
             </div>
@@ -557,7 +533,7 @@ export function MembershipDetailsStep({
           to="/"
           className="btn-glass !h-12 px-6 text-[14px] inline-flex items-center justify-center"
         >
-          {t('Cancel', 'റദ്ദാക്കുക')}
+          {t('Cancel')}
         </Link>
 
         <button
@@ -568,7 +544,7 @@ export function MembershipDetailsStep({
             isTrackUnavailable ? 'opacity-55 cursor-not-allowed' : ''
           }`}
         >
-          <span>{t('Continue to Plan & Session', 'പ്ലാൻ തിരഞ്ഞെടുക്കാൻ തുടരുക')}</span>
+          <span>{t('Continue to Plan & Session')}</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

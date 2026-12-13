@@ -1,11 +1,15 @@
-import { Fragment, useMemo, useState } from 'react';
+import { type FormEvent, Fragment, useMemo, useState } from 'react';
 import type {
   ApiAdminFacility,
+  ApiFacilityWeeklyBlock,
   ApiManagedSlot,
+  CreateWeeklyBlockPayload,
   EffectiveSlotStatus,
   FacilityOperationalStatus,
 } from '@/api/client';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { formatGstBadgeLabel } from '@/utils/gstCalc';
+import { formatIstDate, getTodayIstIso, shiftIstIsoDate } from '@/utils/istDate';
 import { getConciseFacilityName, getFacilityIcon } from './FacilityDirectoryCard';
 
 export type SlotFilterChipId = 'ALL' | 'AVAILABLE' | 'FULL' | 'BLOCKED';
@@ -18,6 +22,8 @@ interface SlotScheduleTableProps {
   onChangeDate: (isoDate: string) => void;
   onChangeFacilityStatus: (facilityId: string, nextStatus: FacilityOperationalStatus) => void;
   onEditFacility: (facility: ApiAdminFacility) => void;
+  onEditTariffs: (facility: ApiAdminFacility) => void;
+  onOpenBulkSlotPricing: (facility: ApiAdminFacility) => void;
   onRestoreFacilityActive: (facilityId: string) => void;
   onOpenAddSlot: () => void;
   onOpenEditSlot: (slot: ApiManagedSlot) => void;
@@ -31,8 +37,21 @@ interface SlotScheduleTableProps {
   ) => Promise<void>;
   onUnblockSlot: (slot: ApiManagedSlot) => Promise<void>;
   onDeleteSlot: (slot: ApiManagedSlot) => Promise<void>;
+  onCreateWeeklyBlock: (facilityId: string, payload: CreateWeeklyBlockPayload) => Promise<void>;
+  onToggleWeeklyBlock: (facilityId: string, block: ApiFacilityWeeklyBlock) => Promise<void>;
+  onDeleteWeeklyBlock: (facilityId: string, block: ApiFacilityWeeklyBlock) => Promise<void>;
   busySlotId: string | null;
 }
+
+const DAY_OF_WEEK_OPTIONS = [
+  { value: 0, label: 'Sunday' },
+  { value: 1, label: 'Monday' },
+  { value: 2, label: 'Tuesday' },
+  { value: 3, label: 'Wednesday' },
+  { value: 4, label: 'Thursday' },
+  { value: 5, label: 'Friday' },
+  { value: 6, label: 'Saturday' },
+];
 
 const BLOCK_REASON_PRESETS = [
   'Court resurfacing',
@@ -70,8 +89,9 @@ const FACILITY_STATUS_SEGMENTS: Array<{
 function formatTime12h(hhmm: string): string {
   const [hStr, mStr] = hhmm.split(':');
   const h = Number.parseInt(hStr ?? '0', 10);
-  const suffix = h >= 12 ? 'PM' : 'AM';
-  const hour12 = h % 12 || 12;
+  const normalizedH = h % 24;
+  const suffix = normalizedH >= 12 ? 'PM' : 'AM';
+  const hour12 = normalizedH % 12 || 12;
   return `${String(hour12).padStart(2, '0')}:${mStr ?? '00'} ${suffix}`;
 }
 
@@ -88,33 +108,12 @@ function getTimeOfDayBucket(startHhmm: string): 'MORNING' | 'AFTERNOON' | 'EVENI
   return 'EVENING';
 }
 
-function shiftIsoDate(isoDate: string, deltaDays: number): string {
-  const dt = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  dt.setDate(dt.getDate() + deltaDays);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getTodayIso(): string {
-  const dt = new Date();
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function formatReadableDate(isoDate: string): string {
-  const dt = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  return dt.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formatIstDate(
+    isoDate,
+    { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' },
+    isoDate
+  );
 }
 
 function getSlotStatusMeta(status: EffectiveSlotStatus, bookedCount: number) {
@@ -189,6 +188,23 @@ function getFacilityStatusNotice(status: FacilityOperationalStatus) {
   };
 }
 
+function getTierBadgeClass(tierLabel: string | null, isCustom: boolean): string {
+  if (!isCustom) {
+    return 'bg-slate-100/90 text-slate-500 border border-slate-200/80';
+  }
+  const lower = (tierLabel ?? '').toLowerCase();
+  if (lower.includes('prime') || lower.includes('floodlight') || lower.includes('evening')) {
+    return 'bg-indigo-50 text-indigo-700 border border-indigo-200/85';
+  }
+  if (lower.includes('off-peak') || lower.includes('off peak') || lower.includes('afternoon')) {
+    return 'bg-emerald-50 text-emerald-700 border border-emerald-200/85';
+  }
+  if (lower.includes('morning')) {
+    return 'bg-amber-50 text-amber-800 border border-amber-200/85';
+  }
+  return 'bg-[#EFF5FF] text-[#165DF5] border border-[#DCE8FE]';
+}
+
 export function SlotScheduleTable({
   facility,
   selectedDate,
@@ -196,12 +212,17 @@ export function SlotScheduleTable({
   onChangeDate,
   onChangeFacilityStatus,
   onEditFacility,
+  onEditTariffs,
+  onOpenBulkSlotPricing,
   onRestoreFacilityActive,
   onOpenAddSlot,
   onOpenEditSlot,
   onBlockSlot,
   onUnblockSlot,
   onDeleteSlot,
+  onCreateWeeklyBlock,
+  onToggleWeeklyBlock,
+  onDeleteWeeklyBlock,
   busySlotId,
 }: SlotScheduleTableProps) {
   const [viewMode, setViewMode] = useState<ScheduleViewMode>('grid');
@@ -216,9 +237,70 @@ export function SlotScheduleTable({
   const [confirmDeleteSlotId, setConfirmDeleteSlotId] = useState<string | null>(null);
   const [deleteWarningSlotId, setDeleteWarningSlotId] = useState<string | null>(null);
 
-  const todayIso = getTodayIso();
+  const [showAddWeeklyRule, setShowAddWeeklyRule] = useState(false);
+  const [weeklyDayOfWeek, setWeeklyDayOfWeek] = useState<number>(5);
+  const [weeklyStartTime, setWeeklyStartTime] = useState<string>('05:00');
+  const [weeklyEndTime, setWeeklyEndTime] = useState<string>('10:00');
+  const [weeklyPublicLabel, setWeeklyPublicLabel] = useState<string>('');
+  const [weeklyBusyId, setWeeklyBusyId] = useState<string | null>(null);
+  const [weeklyFormError, setWeeklyFormError] = useState<string | null>(null);
+
+  const todayIso = getTodayIstIso();
   const displayName = getConciseFacilityName(facility);
   const iconName = getFacilityIcon(facility.code, facility.category);
+  const gstMode = facility.gst_mode ?? facility.pricing.gst_mode ?? 'EXCLUSIVE';
+  const weeklyBlocks = facility.weekly_blocks ?? [];
+  const activeWeeklyCount = weeklyBlocks.filter((b) => b.is_active).length;
+
+  const handleSubmitWeeklyRule = async (e: FormEvent) => {
+    e.preventDefault();
+    const label = weeklyPublicLabel.trim();
+    if (label.length < 3) {
+      setWeeklyFormError('Enter a public label (at least 3 characters).');
+      return;
+    }
+    if (getDurationMins(weeklyStartTime, weeklyEndTime) <= 0) {
+      setWeeklyFormError('End time must be after start time.');
+      return;
+    }
+    setWeeklyFormError(null);
+    setWeeklyBusyId('create');
+    try {
+      await onCreateWeeklyBlock(facility.id, {
+        day_of_week: weeklyDayOfWeek,
+        start_time: weeklyStartTime,
+        end_time: weeklyEndTime,
+        public_label: label,
+        is_active: true,
+      });
+      setWeeklyPublicLabel('');
+      setShowAddWeeklyRule(false);
+    } catch (err) {
+      setWeeklyFormError(
+        err instanceof Error ? err.message : 'Unable to create recurring weekly block.'
+      );
+    } finally {
+      setWeeklyBusyId(null);
+    }
+  };
+
+  const handleToggleRule = async (block: ApiFacilityWeeklyBlock) => {
+    setWeeklyBusyId(block.id);
+    try {
+      await onToggleWeeklyBlock(facility.id, block);
+    } finally {
+      setWeeklyBusyId(null);
+    }
+  };
+
+  const handleDeleteRule = async (block: ApiFacilityWeeklyBlock) => {
+    setWeeklyBusyId(block.id);
+    try {
+      await onDeleteWeeklyBlock(facility.id, block);
+    } finally {
+      setWeeklyBusyId(null);
+    }
+  };
 
   const counts = {
     ALL: facility.slots.length,
@@ -245,6 +327,7 @@ export function SlotScheduleTable({
   );
 
   const groupedSessions = useMemo(() => {
+    const eveningEndLabel = formatTime12h(facility.operating_end || '22:00');
     const groups: Array<{
       id: 'MORNING' | 'AFTERNOON' | 'EVENING';
       label: string;
@@ -254,7 +337,7 @@ export function SlotScheduleTable({
     }> = [
       { id: 'MORNING', label: 'Morning Sessions', range: '05:00 AM – 12:00 PM', icon: 'wb_twilight', slots: [] },
       { id: 'AFTERNOON', label: 'Afternoon Sessions', range: '12:00 PM – 05:00 PM', icon: 'light_mode', slots: [] },
-      { id: 'EVENING', label: 'Evening Sessions', range: '05:00 PM – 10:00 PM', icon: 'nights_stay', slots: [] },
+      { id: 'EVENING', label: 'Evening Sessions', range: `05:00 PM – ${eveningEndLabel}`, icon: 'nights_stay', slots: [] },
     ];
     for (const slot of visibleSlots) {
       const bucket = getTimeOfDayBucket(slot.start_time);
@@ -262,7 +345,7 @@ export function SlotScheduleTable({
       if (group) group.slots.push(slot);
     }
     return groups.filter((g) => g.slots.length > 0);
-  }, [visibleSlots]);
+  }, [visibleSlots, facility.operating_end]);
 
   const openInlineBlockPanel = (slot: ApiManagedSlot) => {
     setConfirmDeleteSlotId(null);
@@ -498,6 +581,20 @@ export function SlotScheduleTable({
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200/80 text-slate-600 text-[11px] font-semibold">
                   {facility.court_count} {facility.court_unit_label}
                 </span>
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    gstMode === 'INCLUSIVE'
+                      ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
+                      : 'bg-slate-100 border-slate-200/80 text-slate-600'
+                  }`}
+                >
+                  {formatGstBadgeLabel(facility.pricing.gst_percent, gstMode)}
+                </span>
+                {facility.booking_lock_mode === 'SHARED_CAPACITY' && (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200/80 text-teal-700 text-[11px] font-semibold">
+                    Shared Capacity
+                  </span>
+                )}
               </div>
               <h2
                 id="slot-schedule-heading"
@@ -538,6 +635,26 @@ export function SlotScheduleTable({
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => onEditTariffs(facility)}
+              className="admin-btn-secondary !h-10 px-3.5 inline-flex items-center gap-1.5 text-[#165DF5] border-[#DCE8FE] bg-[#EFF5FF]/70 hover:bg-[#EFF5FF]"
+            >
+              <MaterialIcon name="payments" className="text-[17px] text-[#165DF5]" />
+              <span>Edit Pricing / Tariffs</span>
+            </button>
+
+            {facility.booking_mode !== 'MONTHLY_MEMBERSHIP_ONLY' && (
+              <button
+                type="button"
+                onClick={() => onOpenBulkSlotPricing(facility)}
+                className="admin-btn-secondary !h-10 px-3.5 inline-flex items-center gap-1.5 text-slate-700 hover:text-[#165DF5]"
+              >
+                <MaterialIcon name="sell" className="text-[17px] text-[#165DF5]" />
+                <span>Bulk Slot Pricing</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -583,8 +700,8 @@ export function SlotScheduleTable({
             </span>
             <span className="text-[11.5px] text-slate-500 tabular-nums">
               {facility.is_partitionable && facility.pricing.half_court_public_rate !== null
-                ? `Half court ₹${facility.pricing.half_court_public_rate.toLocaleString('en-IN')}`
-                : 'Standard rate (+18% GST)'}
+                ? `Half court ₹${facility.pricing.half_court_public_rate.toLocaleString('en-IN')} (${formatGstBadgeLabel(facility.pricing.half_court_gst_percent ?? facility.pricing.gst_percent, gstMode)})`
+                : `Standard rate (${formatGstBadgeLabel(facility.pricing.gst_percent, gstMode)})`}
             </span>
           </div>
 
@@ -598,8 +715,8 @@ export function SlotScheduleTable({
             </span>
             <span className="text-[11.5px] text-slate-500 tabular-nums">
               {facility.is_partitionable && facility.pricing.half_court_govt_rate !== null
-                ? `Half court ₹${facility.pricing.half_court_govt_rate.toLocaleString('en-IN')}`
-                : 'Subsidized department tariff'}
+                ? `Half court ₹${facility.pricing.half_court_govt_rate.toLocaleString('en-IN')} (${formatGstBadgeLabel(facility.pricing.half_court_gst_percent ?? facility.pricing.gst_percent, gstMode)})`
+                : `Subsidized tariff (${formatGstBadgeLabel(facility.pricing.gst_percent, gstMode)})`}
             </span>
           </div>
 
@@ -608,11 +725,12 @@ export function SlotScheduleTable({
               Slot Capacity &amp; Cap
             </span>
             <span className="text-[13.5px] font-bold text-[#0F172A] tabular-nums">
-              {facility.max_capacity_per_slot}{' '}
+              {facility.slot_capacity ?? facility.max_capacity_per_slot}{' '}
               {facility.booking_mode === 'MONTHLY_MEMBERSHIP_ONLY' ? 'Runners' : 'Bookings'} / slot
             </span>
             <span className="text-[11.5px] text-slate-500 tabular-nums">
-              Daily cap: {facility.daily_user_hour_cap} hrs/member
+              {facility.booking_lock_mode === 'SHARED_CAPACITY' ? 'Shared access' : 'Exclusive lock'}{' '}
+              · Daily cap: {facility.daily_user_hour_cap} hrs
             </span>
           </div>
         </div>
@@ -655,6 +773,178 @@ export function SlotScheduleTable({
           );
         })()}
 
+      {/* Recurring Weekly Department Blocks Panel */}
+      <div className="rounded-2xl bg-slate-50/85 border border-slate-200/85 p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 flex items-center justify-center">
+              <MaterialIcon name="event_repeat" className="text-[16px]" />
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-display text-[13.5px] font-bold text-[#0F172A]">
+                Recurring Weekly Department Blocks
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200/80 text-[11px] font-bold text-slate-600 tabular-nums">
+                {activeWeeklyCount} active
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddWeeklyRule((prev) => !prev);
+              setWeeklyFormError(null);
+            }}
+            className="h-8 px-3 rounded-xl bg-white hover:bg-[#EFF5FF] border border-slate-200/90 hover:border-[#DCE8FE] text-[#165DF5] text-[12px] font-semibold inline-flex items-center gap-1 transition-colors"
+          >
+            <MaterialIcon name={showAddWeeklyRule ? 'close' : 'add'} className="text-[15px]" />
+            <span>{showAddWeeklyRule ? 'Cancel' : 'Add Weekly Rule'}</span>
+          </button>
+        </div>
+
+        {weeklyBlocks.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            {weeklyBlocks.map((wb) => {
+              const dayName =
+                wb.day_label ??
+                DAY_OF_WEEK_OPTIONS.find((d) => d.value === wb.day_of_week)?.label ??
+                `Day ${wb.day_of_week}`;
+              const isRuleBusy = weeklyBusyId === wb.id;
+              return (
+                <div
+                  key={wb.id}
+                  className={`rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    wb.is_active
+                      ? 'bg-indigo-50/55 border-indigo-200/80'
+                      : 'bg-white/75 border-slate-200/80 opacity-75'
+                  }`}
+                >
+                  <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wide shrink-0 ${
+                        wb.is_active
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Every {dayName}
+                    </span>
+                    <span className="text-[12.5px] font-bold text-[#0F172A] tabular-nums shrink-0">
+                      {formatTime12h(wb.start_time)} – {formatTime12h(wb.end_time)}
+                    </span>
+                    <span className="text-[12px] text-slate-600 truncate" title={wb.public_label}>
+                      {wb.public_label}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
+                    <button
+                      type="button"
+                      disabled={isRuleBusy}
+                      onClick={() => handleToggleRule(wb)}
+                      className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold border transition-colors disabled:opacity-50 ${
+                        wb.is_active
+                          ? 'bg-white hover:bg-amber-50 border-slate-200 text-slate-700 hover:text-amber-800'
+                          : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
+                      }`}
+                    >
+                      {wb.is_active ? 'Pause' : 'Activate'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRuleBusy}
+                      onClick={() => handleDeleteRule(wb)}
+                      aria-label={`Remove weekly block ${wb.public_label}`}
+                      className="h-7 w-7 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 text-slate-400 hover:text-rose-600 inline-flex items-center justify-center transition-colors disabled:opacity-50"
+                    >
+                      <MaterialIcon name="delete" className="text-[15px]" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          !showAddWeeklyRule && (
+            <p className="text-[12px] text-slate-500">
+              No recurring weekly department blocks configured for this venue.
+            </p>
+          )
+        )}
+
+        {showAddWeeklyRule && (
+          <form
+            onSubmit={handleSubmitWeeklyRule}
+            className="admin-panel-expand rounded-xl bg-white border border-slate-200/90 p-3.5 flex flex-col gap-3"
+          >
+            {weeklyFormError && (
+              <p className="text-[12px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5">
+                {weeklyFormError}
+              </p>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-3 flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-600">Day of Week</label>
+                <select
+                  value={weeklyDayOfWeek}
+                  onChange={(e) => setWeeklyDayOfWeek(Number(e.target.value))}
+                  className="h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[12.5px] font-semibold text-[#0F172A] outline-none focus:border-[#165DF5]"
+                >
+                  {DAY_OF_WEEK_OPTIONS.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2 flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-600">Start</label>
+                <input
+                  type="time"
+                  required
+                  value={weeklyStartTime}
+                  onChange={(e) => setWeeklyStartTime(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[12.5px] font-semibold text-[#0F172A] tabular-nums outline-none focus:border-[#165DF5]"
+                />
+              </div>
+              <div className="sm:col-span-2 flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-600">End</label>
+                <input
+                  type="time"
+                  required
+                  value={weeklyEndTime}
+                  onChange={(e) => setWeeklyEndTime(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[12.5px] font-semibold text-[#0F172A] tabular-nums outline-none focus:border-[#165DF5]"
+                />
+              </div>
+              <div className="sm:col-span-5 flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-600">Public Notice Label</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={weeklyPublicLabel}
+                  onChange={(e) => setWeeklyPublicLabel(e.target.value)}
+                  placeholder="e.g., Weekly Friday Parade — Entry prohibited until 10:00 AM"
+                  className="h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 text-[12.5px] text-[#0F172A] placeholder:text-slate-400 outline-none focus:border-[#165DF5]"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                disabled={weeklyBusyId === 'create'}
+                className="h-8 px-4 rounded-xl bg-[#165DF5] hover:bg-[#0053CD] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <MaterialIcon name="check" className="text-[15px]" />
+                <span>{weeklyBusyId === 'create' ? 'Saving...' : 'Save Weekly Block'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
       {/* Unified Schedule Toolbar: Date Navigator + Filter Segments + Grid/Table Switcher */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
         {/* Integrated Date Navigator */}
@@ -662,7 +952,7 @@ export function SlotScheduleTable({
           <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 gap-0.5">
             <button
               type="button"
-              onClick={() => onChangeDate(shiftIsoDate(selectedDate, -1))}
+              onClick={() => onChangeDate(shiftIstIsoDate(selectedDate, -1))}
               aria-label="Previous day"
               className="h-8 px-2.5 rounded-lg text-slate-600 hover:text-[#0F172A] hover:bg-white inline-flex items-center gap-0.5 text-[12.5px] font-semibold transition-all"
             >
@@ -700,7 +990,7 @@ export function SlotScheduleTable({
 
             <button
               type="button"
-              onClick={() => onChangeDate(shiftIsoDate(selectedDate, 1))}
+              onClick={() => onChangeDate(shiftIstIsoDate(selectedDate, 1))}
               aria-label="Next day"
               className="h-8 px-2.5 rounded-lg text-slate-600 hover:text-[#0F172A] hover:bg-white inline-flex items-center gap-0.5 text-[12.5px] font-semibold transition-all"
             >
@@ -712,6 +1002,12 @@ export function SlotScheduleTable({
           <span className="text-[13px] font-semibold text-slate-500 hidden sm:inline">
             {formatReadableDate(selectedDate)}
           </span>
+          {facility.is_weekend_date && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[11px] font-bold">
+              <MaterialIcon name="weekend" className="text-[13px]" />
+              Sat–Sun Schedule
+            </span>
+          )}
         </div>
 
         {/* Right: Segmented Filters + View Mode Toggle */}
@@ -880,8 +1176,21 @@ export function SlotScheduleTable({
                             <div className="font-display text-[14.5px] font-bold text-[#0F172A] tracking-tight tabular-nums">
                               {formatTime12h(slot.start_time)} – {formatTime12h(slot.end_time)}
                             </div>
-                            <div className="flex items-center gap-1.5 text-[11.5px] text-slate-400 font-medium mt-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-slate-400 font-medium mt-0.5">
                               <span>{durationMins} min</span>
+                              {slot.min_batch_members && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-sky-700 font-semibold">
+                                    Min {slot.min_batch_members} batch
+                                  </span>
+                                </>
+                              )}
+                              {slot.restricted_to_role === 'GOVT_PERSONNEL' && (
+                                <span className="px-1.5 py-0.2 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold">
+                                  Govt Reserved
+                                </span>
+                              )}
                               {slot.slot_date && (
                                 <>
                                   <span>·</span>
@@ -901,8 +1210,58 @@ export function SlotScheduleTable({
                           </span>
                         </div>
 
-                        {/* Middle: Occupancy Meter OR Block Note + Booking Pills */}
+                        {/* Middle: Effective Rate + Tier Pill + Occupancy Meter */}
                         <div className="flex flex-col gap-2">
+                          {facility.booking_mode !== 'MONTHLY_MEMBERSHIP_ONLY' && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70 px-2.5 py-1.5 tabular-nums">
+                              <div className="flex items-center gap-2 text-[11.5px]">
+                                <span className="font-bold text-[#0F172A]">
+                                  ₹{slot.effective_public_rate.toLocaleString('en-IN')}
+                                </span>
+                                <span className="text-slate-300">/</span>
+                                <span className="font-semibold text-[#165DF5]">
+                                  Govt ₹{slot.effective_govt_rate.toLocaleString('en-IN')}
+                                </span>
+                                  {facility.is_partitionable &&
+                                    slot.effective_half_court_public_rate !== null && (
+                                      <span className="text-[10.5px] text-slate-400">
+                                        (Half ₹
+                                        {slot.effective_half_court_public_rate.toLocaleString(
+                                          'en-IN'
+                                        )}
+                                        )
+                                      </span>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  {slot.has_weekend_override && (
+                                    <span
+                                      title={
+                                        slot.is_weekend_rate_applied
+                                          ? `Mon–Fri rate: ₹${(slot.weekday_effective_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')} / Govt ₹${(slot.weekday_effective_govt_rate ?? slot.effective_govt_rate).toLocaleString('en-IN')}`
+                                          : `Sat–Sun rate: ₹${(slot.effective_weekend_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')} / Govt ₹${(slot.effective_weekend_govt_rate ?? slot.effective_govt_rate).toLocaleString('en-IN')}`
+                                      }
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[9.5px] font-bold whitespace-nowrap"
+                                    >
+                                      {slot.is_weekend_rate_applied
+                                        ? `Sat–Sun · Wkdy ₹${(slot.weekday_effective_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')}`
+                                        : `Sat–Sun ₹${(slot.effective_weekend_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')}`}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${getTierBadgeClass(
+                                      slot.pricing_tier_label,
+                                      slot.is_custom_slot_price
+                                    )}`}
+                                  >
+                                    {slot.is_custom_slot_price
+                                      ? slot.pricing_tier_label || 'Custom Rate'
+                                      : 'Base Tariff'}
+                                  </span>
+                                </div>
+                            </div>
+                          )}
+
                           <div className="flex items-center justify-between text-[12px] tabular-nums">
                             <span className="font-semibold text-slate-700">
                               {slot.booked_count} / {slot.max_capacity} booked
@@ -960,7 +1319,12 @@ export function SlotScheduleTable({
 
                         {/* Bottom Quiet Action Bar */}
                         <div className="flex items-center justify-between pt-2.5 border-t border-slate-100/90">
-                          {isBlocked ? (
+                          {slot.is_weekly_block && !slot.block_id ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[11px] font-semibold">
+                              <MaterialIcon name="event_repeat" className="text-[13px]" />
+                              <span>Weekly Rule</span>
+                            </span>
+                          ) : isBlocked ? (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1042,6 +1406,9 @@ export function SlotScheduleTable({
                   Time Window
                 </th>
                 <th scope="col" className="py-3.5 px-5">
+                  Effective Rate &amp; Tier
+                </th>
+                <th scope="col" className="py-3.5 px-5">
                   Occupancy
                 </th>
                 <th scope="col" className="py-3.5 px-5">
@@ -1104,6 +1471,48 @@ export function SlotScheduleTable({
                                 </>
                               )}
                             </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Effective Rate & Tier */}
+                      <td className="py-3.5 px-5 align-middle whitespace-nowrap tabular-nums">
+                        <div className="flex flex-col items-start gap-1">
+                          <div className="flex items-center gap-1.5 text-[13px]">
+                            <span className="font-bold text-[#0F172A]">
+                              ₹{slot.effective_public_rate.toLocaleString('en-IN')}
+                            </span>
+                            <span className="text-slate-300">/</span>
+                            <span className="font-semibold text-[#165DF5]">
+                              Govt ₹{slot.effective_govt_rate.toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold ${getTierBadgeClass(
+                                slot.pricing_tier_label,
+                                slot.is_custom_slot_price
+                              )}`}
+                            >
+                              {slot.is_custom_slot_price
+                                ? slot.pricing_tier_label || 'Custom Rate'
+                                : 'Base Tariff'}
+                            </span>
+                            {slot.has_weekend_override && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[10px] font-bold">
+                                {slot.is_weekend_rate_applied
+                                  ? `Sat–Sun · Wkdy ₹${(slot.weekday_effective_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')}`
+                                  : `Sat–Sun ₹${(slot.effective_weekend_public_rate ?? slot.effective_public_rate).toLocaleString('en-IN')}`}
+                              </span>
+                            )}
+                            {facility.is_partitionable &&
+                              slot.effective_half_court_public_rate !== null && (
+                                <span className="text-[11px] text-slate-400">
+                                  Half ₹
+                                  {slot.effective_half_court_public_rate.toLocaleString('en-IN')} /
+                                  ₹{(slot.effective_half_court_govt_rate ?? 0).toLocaleString('en-IN')}
+                                </span>
+                              )}
                           </div>
                         </div>
                       </td>
@@ -1179,7 +1588,12 @@ export function SlotScheduleTable({
                       {/* Quiet Ghost Actions */}
                       <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
-                          {isBlocked ? (
+                          {slot.is_weekly_block && !slot.block_id ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[11.5px] font-semibold">
+                              <MaterialIcon name="event_repeat" className="text-[14px]" />
+                              <span>Weekly Rule</span>
+                            </span>
+                          ) : isBlocked ? (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1243,7 +1657,7 @@ export function SlotScheduleTable({
 
                     {(isBlockPanelOpen || isDeleteWarningOpen || isDeleteConfirmOpen) && (
                       <tr className="bg-slate-50/70">
-                        <td colSpan={4} className="px-5 py-3.5">
+                        <td colSpan={5} className="px-5 py-3.5">
                           {renderInlineActionPanels(slot)}
                         </td>
                       </tr>

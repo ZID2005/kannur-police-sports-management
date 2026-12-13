@@ -55,15 +55,15 @@ export function TrackFacilityCard({
           </div>
           {isMaintenance ? (
             <span className="px-3 py-1.5 rounded-full bg-amber-50/95 border border-amber-200 text-[12px] font-bold text-amber-800 shadow-sm">
-              {t('Under Maintenance', 'അറ്റകുറ്റപ്പണിയിൽ')}
+              {t('Under Maintenance')}
             </span>
           ) : isClosed ? (
             <span className="px-3 py-1.5 rounded-full bg-rose-50/95 border border-rose-200 text-[12px] font-bold text-rose-700 shadow-sm">
-              {t('Closed', 'അടച്ചിരിക്കുന്നു')}
+              {t('Closed')}
             </span>
           ) : (
             <span className="px-3 py-1.5 rounded-full bg-white/85 backdrop-blur-md border border-white/90 text-[12px] font-semibold text-[#111418] tracking-[-0.01em] shadow-sm">
-              {activeMembership ? t('Active Pass', 'സജീവ അംഗത്വം') : t('Monthly Pass', 'പ്രതിമാസ അംഗത്വം')}
+              {activeMembership ? t('Active Pass') : t('Monthly Pass')}
             </span>
           )}
         </div>
@@ -80,7 +80,7 @@ export function TrackFacilityCard({
       {/* Frosted Glass Bottom Strip */}
       {activeMembership ? (
         <div
-          className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex items-center justify-between gap-3"
+          className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           style={{
             background: 'rgba(248, 251, 255, 0.86)',
             backdropFilter: 'blur(32px) saturate(150%)',
@@ -102,7 +102,7 @@ export function TrackFacilityCard({
           </div>
           <Link
             to={activeMembership.to}
-            className="px-4 py-2.5 md:px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] md:text-[14px] whitespace-nowrap shadow-[0_6px_18px_rgba(31,111,255,0.3)] transition"
+            className="px-4 py-2.5 md:px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] md:text-[14px] whitespace-nowrap shadow-[0_6px_18px_rgba(31,111,255,0.3)] transition self-start sm:self-auto"
           >
             {activeMembership.ctaLabel}
           </Link>
@@ -121,10 +121,10 @@ export function TrackFacilityCard({
           <div>
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-[20px] md:text-[22px] font-bold text-[#111418] tracking-[-0.02em] leading-tight">
-                {t(facility.title, 'സിന്തറ്റിക് ട്രാക്ക്')}
+                {t(facility.title)}
               </h3>
               <span className="text-[11.5px] font-semibold text-[#0053CD] bg-[#1F6FFF]/10 px-2.5 py-0.5 rounded-full whitespace-nowrap">
-                {t('8 Lanes', '8 ലൈനുകൾ')}
+                {t('8 Lanes')}
               </span>
             </div>
             <p className="text-[13.5px] md:text-[14.5px] font-medium text-[#4B5563] mt-1">
@@ -134,10 +134,10 @@ export function TrackFacilityCard({
             {/* Concise structured feature tags */}
             <div className="hidden md:flex flex-wrap items-center gap-1.5 mt-3">
               <span className="text-[11.5px] font-medium text-[#374151] bg-white/80 border border-black/[0.06] px-2.5 py-1 rounded-full">
-                {t('Morning & Evening', 'രാവിലെയും വൈകുന്നേരവും')}
+                {t('Morning & Evening')}
               </span>
               <span className="text-[11.5px] font-medium text-[#374151] bg-white/80 border border-black/[0.06] px-2.5 py-1 rounded-full">
-                {t('Official Fee Receipt', 'ഔദ്യോഗിക ഫീസ് രസീത്')}
+                {t('Official Fee Receipt')}
               </span>
             </div>
           </div>
@@ -152,10 +152,10 @@ export function TrackFacilityCard({
           >
             <span>
               {isMaintenance
-                ? t('Under Maintenance', 'അറ്റകുറ്റപ്പണിയിൽ')
+                ? t('Under Maintenance')
                 : isClosed
-                  ? t('Temporarily Closed', 'താൽക്കാലികമായി അടച്ചു')
-                  : t(facility.defaultCtaLabel, 'ട്രാക്ക് അംഗത്വം നേടുക')}
+                  ? t('Temporarily Closed')
+                  : t(facility.defaultCtaLabel)}
             </span>
             <ArrowUpRightIcon className="w-4 h-4" />
           </Link>

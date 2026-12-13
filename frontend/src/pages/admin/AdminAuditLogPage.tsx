@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, adminApi, type ApiAuditLogsSummary } from '@/api/client';
 import '@/styles/adminOps.css';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { AdminToast, type AdminToastTone } from '@/components/admin/AdminToast';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PaginationControls } from '@/components/ui/Pagination';
 import { AuditStatCard } from '@/components/admin/audit/AuditStatCard';
 import { AuditLogTableRow } from '@/components/admin/audit/AuditLogTableRow';
 import {
@@ -22,7 +25,7 @@ import { mapApiAuditLogToEntry } from '@/utils/adminMappers';
 const PAGE_SIZE = 20;
 
 interface ToastState {
-  tone: 'success' | 'error';
+  tone: AdminToastTone;
   title: string;
   subtitle: string;
 }
@@ -46,11 +49,8 @@ export default function AdminAuditLogPage() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const showToast = useCallback(
-    (title: string, subtitle: string, tone: 'success' | 'error' = 'success') => {
+    (title: string, subtitle: string, tone: AdminToastTone = 'success') => {
       setToast({ tone, title, subtitle });
-      window.setTimeout(() => {
-        setToast((prev) => (prev?.title === title ? null : prev));
-      }, 4000);
     },
     []
   );
@@ -174,9 +174,6 @@ export default function AdminAuditLogPage() {
       );
     }
   };
-
-  const rangeStart = totalRecords === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
-  const rangeEnd = Math.min(currentPage * PAGE_SIZE, totalRecords);
 
   return (
     <div className="admin-ops-page flex flex-col w-full">
@@ -409,13 +406,15 @@ export default function AdminAuditLogPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
-                  [0, 1, 2, 3].map((idx) => (
-                    <tr key={idx}>
-                      <td colSpan={5} className="py-3.5 px-5">
-                        <div className="h-12 rounded-xl bg-slate-100 animate-pulse" />
-                      </td>
-                    </tr>
-                  ))
+                  <tr>
+                    <td colSpan={5}>
+                      <PageLoader
+                        compact
+                        kind="wave"
+                        caption="Loading immutable audit trail..."
+                      />
+                    </td>
+                  </tr>
                 ) : logs.length > 0 ? (
                   logs.map((entry, idx) => (
                     <AuditLogTableRow
@@ -450,80 +449,21 @@ export default function AdminAuditLogPage() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <MaterialIcon name="verified" className="text-[18px] text-emerald-600" filled />
-              <span className="text-[12.5px] text-slate-500 tabular-nums">
-                Showing{' '}
-                <strong className="text-[#0F172A] font-semibold">
-                  {rangeStart}–{rangeEnd}
-                </strong>{' '}
-                of <strong className="text-[#0F172A] font-semibold">{totalRecords}</strong>{' '}
-                immutable audit entries · Click any row to inspect full record evidence
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 self-end sm:self-auto">
-              <button
-                type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                className="h-8 px-3 rounded-lg bg-white border border-slate-200/90 text-slate-700 text-[12.5px] font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors inline-flex items-center gap-1"
-              >
-                <MaterialIcon name="chevron_left" className="text-[16px]" />
-                <span>Previous</span>
-              </button>
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((page) => (
-                <button
-                  key={page}
-                  type="button"
-                  onClick={() => setCurrentPage(page)}
-                  className={
-                    currentPage === page
-                      ? 'w-8 h-8 rounded-lg bg-[#165DF5] text-white text-[12.5px] font-bold shadow-xs tabular-nums'
-                      : 'w-8 h-8 rounded-lg bg-white border border-slate-200/90 text-slate-600 hover:bg-slate-50 text-[12.5px] font-semibold tabular-nums transition-colors'
-                  }
-                >
-                  {page}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={currentPage >= totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                className="h-8 px-3 rounded-lg bg-white border border-slate-200/90 text-slate-700 text-[12.5px] font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors inline-flex items-center gap-1"
-              >
-                <span>Next</span>
-                <MaterialIcon name="chevron_right" className="text-[16px]" />
-              </button>
-            </div>
-          </div>
+          <PaginationControls
+            currentPage={currentPage}
+            totalPages={totalPages}
+            totalItems={totalRecords}
+            pageSize={PAGE_SIZE}
+            itemLabel="immutable audit entries"
+            onPageChange={setCurrentPage}
+          />
         </section>
 
-        {/* Executive Toast Notification */}
-        <div
-          role="status"
-          className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 pointer-events-none flex items-center gap-3 px-4 py-3.5 rounded-2xl shadow-2xl border max-w-md ${
-            toast?.tone === 'error'
-              ? 'bg-rose-600 border-rose-500 text-white'
-              : 'bg-[#0F172A] border-slate-700/80 text-white'
-          } ${toast ? 'translate-y-0 opacity-100' : 'translate-y-20 opacity-0'}`}
-        >
-          <MaterialIcon
-            name={toast?.tone === 'error' ? 'error' : 'verified'}
-            className={`text-[21px] shrink-0 ${
-              toast?.tone === 'error' ? 'text-white' : 'text-emerald-400'
-            }`}
-          />
-          <div className="flex flex-col">
-            <span className="font-display text-[13.5px] font-bold text-white leading-snug">
-              {toast?.title ?? ''}
-            </span>
-            <span className="text-[12px] text-slate-300 leading-snug">
-              {toast?.subtitle ?? ''}
-            </span>
-          </div>
-        </div>
+        <AdminToast
+          message={toast ? `${toast.title}: ${toast.subtitle}` : null}
+          tone={toast?.tone}
+          onDismiss={() => setToast(null)}
+        />
       </div>
     </div>
   );

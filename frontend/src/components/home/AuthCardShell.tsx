@@ -34,7 +34,7 @@ const showcaseByMode: Record<
     caption:
       'Manage hourly court bookings, monthly synthetic track memberships, and official GST fee receipts from one portal.',
     formTitle: 'Sign in to your account',
-    formSubtitle: 'Enter your name (or username) and password to access bookings and receipts.',
+    formSubtitle: 'Enter your email or username and password to access bookings and receipts.',
   },
   create: {
     imageUrl: '/images/facilities/football-ground.jpg',
@@ -44,7 +44,7 @@ const showcaseByMode: Record<
     caption:
       'Create an active portal account in seconds — check real-time court slots and receive instant booking confirmation receipts.',
     formTitle: 'Create your account',
-    formSubtitle: 'Enter your full name, password, and account category to start immediately.',
+    formSubtitle: 'Enter your details below to activate your account immediately.',
   },
 };
 
@@ -52,17 +52,14 @@ const portalHighlights = [
   {
     icon: CalendarClock,
     label: 'Real-time hourly court scheduling',
-    labelMl: 'തത്സമയ മണിക്കൂർ കോർട്ട് ഷെഡ്യൂളിംഗ്',
   },
   {
     icon: ReceiptText,
     label: 'Instant confirmation & GST fee receipts',
-    labelMl: 'ഉടൻ സ്ഥിരീകരണവും GST ഫീസ് രസീതും',
   },
   {
     icon: ShieldCheck,
     label: 'Active immediately — Public & Govt/Police tariffs',
-    labelMl: 'ഉടൻ സജീവമാകുന്ന അക്കൗണ്ടും സുതാര്യ നിരക്കുകളും',
   },
 ] as const;
 
@@ -75,46 +72,22 @@ export function AuthCardShell({
   onCloseNotice,
   children,
 }: AuthCardShellProps) {
-  const { lang, t } = useLanguage();
-  const baseCopy = showcaseByMode[mode];
-  const copy =
-    lang === 'ML'
-      ? mode === 'signin'
-        ? {
-            ...baseCopy,
-            badge: 'കണ്ണൂർ സിറ്റി പോലീസ് • കായിക സമുച്ചയം',
-            headlineLine1: 'കണ്ണൂരിലെ മികച്ച കായിക',
-            headlineLine2: 'വേദികളിലേക്കുള്ള പോർട്ടൽ.',
-            caption:
-              'മണിക്കൂർ കോർട്ട് ബുക്കിംഗുകളും പ്രതിമാസ സിന്തറ്റിക് ട്രാക്ക് അംഗത്വവും ഔദ്യോഗിക GST ഫീസ് രസീതുകളും ഒരൊറ്റ പോർട്ടലിൽ നിയന്ത്രിക്കൂ.',
-            formTitle: 'അക്കൗണ്ടിൽ സൈൻ ഇൻ ചെയ്യുക',
-            formSubtitle: 'ബുക്കിംഗുകളും രസീതുകളും കാണാൻ പോർട്ടൽ വിവരങ്ങൾ നൽകുക.',
-          }
-        : {
-            ...baseCopy,
-            badge: 'പൗര-സർക്കാർ രജിസ്ട്രേഷൻ',
-            headlineLine1: 'ഉടൻ തന്നെ കോർട്ട്',
-            headlineLine2: 'ബുക്കിംഗ് തുടങ്ങൂ.',
-            caption:
-              'നിമിഷങ്ങൾക്കുള്ളിൽ സജീവ അക്കൗണ്ട് തുടങ്ങൂ — തത്സമയ സ്ലോട്ടുകൾ ബുക്ക് ചെയ്ത് ഉടൻ ഫീസ് രസീത് നേടൂ.',
-            formTitle: 'പുതിയ അക്കൗണ്ട് തുടങ്ങുക',
-            formSubtitle: 'ആരംഭിക്കാൻ നിങ്ങളുടെ പേരും പാസ്‌വേഡും വിഭാഗവും നൽകുക.',
-          }
-      : baseCopy;
+  const { t } = useLanguage();
+  const copy = showcaseByMode[mode];
 
   return (
-    <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-6 md:py-10 w-full">
+    <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-2.5 sm:py-4 md:py-5 w-full">
       <div className="ambient-glow-tr" aria-hidden="true" />
       <div className="ambient-glow-bl" aria-hidden="true" />
 
       <div
         id="auth-card"
-        className={`auth-shell-frame relative z-10 w-full max-w-[980px] p-2.5 sm:p-3 grid grid-cols-1 lg:grid-cols-12 gap-2.5 lg:gap-0 ${
+        className={`auth-shell-frame relative z-10 w-full max-w-[1040px] p-2.5 sm:p-3 grid grid-cols-1 lg:grid-cols-12 gap-2.5 lg:gap-0 ${
           shaking ? 'shake-active' : ''
         }`}
       >
         {/* Left Showcase Panel (Desktop) */}
-        <div className="hidden lg:flex lg:col-span-5 relative rounded-[20px] overflow-hidden min-h-[560px] flex-col justify-between p-7 bg-[#0B172A] text-white select-none">
+        <div className="hidden lg:flex lg:col-span-5 relative rounded-[20px] overflow-hidden min-h-[510px] flex-col justify-between p-6 bg-[#0B172A] text-white select-none">
           <img
             src={copy.imageUrl}
             alt="Kannur City Police Sports Facility"
@@ -167,7 +140,7 @@ export function AuthCardShell({
                     <span className="w-6 h-6 rounded-lg bg-white/12 border border-white/15 flex items-center justify-center text-[#93C5FD] shrink-0">
                       <Icon className="w-3.5 h-3.5" />
                     </span>
-                    <span>{lang === 'ML' ? item.labelMl : item.label}</span>
+                    <span>{item.label}</span>
                   </div>
                 );
               })}
@@ -176,34 +149,34 @@ export function AuthCardShell({
         </div>
 
         {/* Right Form Workspace */}
-        <div className="lg:col-span-7 flex flex-col justify-between px-4 py-5 sm:px-8 sm:py-7 md:px-11 md:py-9">
+        <div className="lg:col-span-7 flex flex-col justify-between px-4 py-4 sm:px-7 sm:py-5 md:px-9 md:py-6">
           <div>
             {/* Top Utility Row */}
-            <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center justify-between gap-3 mb-3.5">
               <Link
                 to="/"
                 className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors group"
               >
                 <ArrowLeft className="w-3.5 h-3.5 transition-transform duration-200 group-hover:-translate-x-0.5" />
-                <span>{t('Back to home', 'ഹോമിലേക്ക് മടങ്ങുക')}</span>
+                <span>{t('Back to home')}</span>
               </Link>
               <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-[#64748B]">
                 {mode === 'signin'
-                  ? t('Member Access', 'അംഗ പ്രവേശനം')
-                  : t('Instant Signup', 'ഉടൻ രജിസ്ട്രേഷൻ')}
+                  ? t('Member Access')
+                  : t('Instant Signup')}
               </span>
             </div>
 
             {/* Mode-Specific Headline & Subtitle */}
-            <div className="mb-6">
-              <h1 className="font-display text-[26px] sm:text-[30px] font-bold text-[#0F172A] tracking-[-0.03em] leading-[1.15]">
+            <div className="mb-4">
+              <h1 className="font-display text-[24px] sm:text-[26px] font-bold text-[#0F172A] tracking-[-0.03em] leading-[1.15]">
                 <span className="text-reveal-mask">
                   <span className="animate-text-reveal" style={{ animationDelay: '50ms' }}>
                     {copy.formTitle}
                   </span>
                 </span>
               </h1>
-              <p className="text-[14px] text-[#64748B] mt-1.5 leading-relaxed">
+              <p className="text-[13.5px] text-[#64748B] mt-1 leading-snug">
                 {copy.formSubtitle}
               </p>
             </div>
@@ -226,7 +199,7 @@ export function AuthCardShell({
                     : 'relative z-10 w-1/2 h-full text-[13.5px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors flex items-center justify-center'
                 }
               >
-                {t(content.signInTabLabel, 'സൈൻ ഇൻ')}
+                {t(content.signInTabLabel)}
               </Link>
               <Link
                 to="/register"
@@ -238,7 +211,7 @@ export function AuthCardShell({
                     : 'relative z-10 w-1/2 h-full text-[13.5px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors flex items-center justify-center'
                 }
               >
-                {t(content.createAccountTabLabel, 'അക്കൗണ്ട് തുടങ്ങുക')}
+                {t(content.createAccountTabLabel)}
               </Link>
             </div>
 
@@ -272,19 +245,19 @@ export function AuthCardShell({
           </div>
 
           {/* Bottom Mode Switch Footer */}
-          <div className="mt-7 pt-5 border-t border-slate-200/80 flex items-center justify-between text-[13px] text-[#64748B]">
+          <div className="mt-4 pt-3.5 border-t border-slate-200/80 flex items-center justify-between text-[13px] text-[#64748B]">
             <span>
               {mode === 'signin'
-                ? t('New to the sports portal?', 'പോർട്ടലിൽ പുതിയതാണോ?')
-                : t('Already have an account?', 'ഇതിനകം അക്കൗണ്ട് ഉണ്ടോ?')}
+                ? t('New to the sports portal?')
+                : t('Already have an account?')}
             </span>
             <Link
               to={mode === 'signin' ? '/register' : '/login'}
               className="font-semibold text-[#165DF5] hover:text-[#0F50DC] transition-colors"
             >
               {mode === 'signin'
-                ? t('Create an account →', 'അക്കൗണ്ട് തുടങ്ങുക →')
-                : t('Sign in instead →', 'സൈൻ ഇൻ ചെയ്യുക →')}
+                ? t('Create an account →')
+                : t('Sign in instead →')}
             </Link>
           </div>
         </div>

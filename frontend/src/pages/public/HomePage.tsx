@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   Building2,
@@ -7,7 +7,6 @@ import {
   Clock,
   CreditCard,
   ReceiptText,
-  Shield,
   ShieldCheck,
   UserCheck,
   Wrench,
@@ -46,6 +45,7 @@ import type {
   HomeTrackFacility,
   HomeUpcomingBooking,
 } from '@/types/home';
+import { computeHomeMonthlyActivity } from '@/utils/memberActivity';
 import '@/styles/home.css';
 
 interface HomePageProps {
@@ -80,31 +80,22 @@ const howItWorksSteps = [
     step: '01',
     icon: UserCheck,
     title: 'Create your active account',
-    titleMl: 'സജീവ പോർട്ടൽ അക്കൗണ്ട് തുടങ്ങുക',
     description:
       'Sign up as General Public or Govt / Police in seconds — your account activates immediately with no approval wait.',
-    descriptionMl:
-      'പൊതുജനമായോ സർക്കാർ / പോലീസ് വിഭാഗത്തിലോ നിമിഷങ്ങൾക്കുള്ളിൽ രജിസ്റ്റർ ചെയ്യുക — കാത്തിരിപ്പില്ലാതെ ഉടൻ സജീവമാകും.',
   },
   {
     step: '02',
     icon: CalendarPlus,
     title: 'Pick a live slot or track pass',
-    titleMl: 'തത്സമയ സ്ലോട്ടോ ട്രാക്ക് പാസ്സോ തിരഞ്ഞെടുക്കുക',
     description:
       'Browse real-time availability for Football Ground, Turf, Badminton, or newly added complex venues.',
-    descriptionMl:
-      'ഫുട്ബോൾ ഗ്രൗണ്ട്, ടർഫ്, ബാഡ്മിന്റൺ അല്ലെങ്കിൽ പുതിയ വേദികളിലെ തത്സമയ ലഭ്യത പരിശോധിച്ച് ബുക്ക് ചെയ്യുക.',
   },
   {
     step: '03',
     icon: ReceiptText,
     title: 'Get instant booking receipt',
-    titleMl: 'ഉടൻ ബുക്കിംഗ് ഫീസ് രസീത് നേടുക',
     description:
       'Receive an official Booking Confirmation & GST Fee Receipt with your reference ID ready to print anytime.',
-    descriptionMl:
-      'ബുക്കിംഗ് റഫറൻസ് ഐഡിയും GST വിഭജനവും അടങ്ങിയ ഔദ്യോഗിക ഫീസ് രസീത് ഉടൻ ലഭിക്കും.',
   },
 ] as const;
 
@@ -140,14 +131,17 @@ function getDynamicGreeting(): string {
  * Renders public landing when signed out and live personalized dashboard when signed in.
  */
 export default function HomePage({ activeMembership, upcomingBooking }: HomePageProps = {}) {
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const stateParam = searchParams.get('state');
   const { user } = useAuth();
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
 
   const [facilities, setFacilities] = useState<ApiFacility[]>([]);
   const [myMemberships, setMyMemberships] = useState<ApiMembership[]>([]);
   const [myBookings, setMyBookings] = useState<ApiSlotBooking[]>([]);
+  const [activityLoaded, setActivityLoaded] = useState<boolean>(false);
+  const [activityReferenceDate, setActivityReferenceDate] = useState<Date>(() => new Date());
 
   useEffect(() => {
     let active = true;
@@ -162,41 +156,97 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
     return () => {
       active = false;
     };
-  }, [user?.id]);
+  }, [user?.id, user?.role]);
 
-  useEffect(() => {
-    let active = true;
-    if (!user) {
+  const fetchAccountActivity = useCallback(async () => {
+    if (!user?.id) {
       setMyMemberships([]);
       setMyBookings([]);
+      setActivityLoaded(false);
       return;
     }
 
-    Promise.all([
-      membershipsApi.getMy().catch(() => ({ memberships: [] as ApiMembership[] })),
-      bookingsApi.getMy().catch(() => ({ bookings: [] as ApiSlotBooking[] })),
-    ]).then(([memRes, bookRes]) => {
-      if (!active) return;
-      setMyMemberships(memRes.memberships);
-      setMyBookings(bookRes.bookings);
-    });
+    const [memResult, bookResult] = await Promise.allSettled([
+      membershipsApi.getMy(),
+      bookingsApi.getMy(),
+    ]);
+
+    if (memResult.status === 'fulfilled') {
+      setMyMemberships(memResult.value.memberships);
+    }
+    if (bookResult.status === 'fulfilled') {
+      setMyBookings(bookResult.value.bookings);
+    }
+    setActivityReferenceDate(new Date());
+    setActivityLoaded(true);
+  }, [user?.id]);
+
+  // Re-fetch live memberships and bookings on mount, user change, and any SPA route return to `/`
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setMyMemberships([]);
+      setMyBookings([]);
+      setActivityLoaded(false);
+      return undefined;
+    }
+
+    setActivityLoaded(false);
+    Promise.allSettled([membershipsApi.getMy(), bookingsApi.getMy()]).then(
+      ([memResult, bookResult]) => {
+        if (!active) return;
+        if (memResult.status === 'fulfilled') {
+          setMyMemberships(memResult.value.memberships);
+        }
+        if (bookResult.status === 'fulfilled') {
+          setMyBookings(bookResult.value.bookings);
+        }
+        setActivityReferenceDate(new Date());
+        setActivityLoaded(true);
+      }
+    );
 
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user?.id, location.key]);
+
+  // Also refresh on browser back-forward cache restore (pageshow), window focus, or tab switch
+  useEffect(() => {
+    if (!user?.id) return undefined;
+
+    const handleRefresh = () => {
+      void fetchAccountActivity();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchAccountActivity();
+      }
+    };
+
+    window.addEventListener('focus', handleRefresh);
+    window.addEventListener('pageshow', handleRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', handleRefresh);
+      window.removeEventListener('pageshow', handleRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [user?.id, fetchAccountActivity]);
 
   const trackFacilityCardData = useMemo<HomeTrackFacility>(() => {
     const liveTrack = facilities.find((f) => f.code === 'SYNTHETIC_TRACK');
-    const baseSub = t(homeTrackFacility.subtitle, 'പ്രതിമാസ അംഗത്വം');
+    const baseSub = t(homeTrackFacility.subtitle);
     if (!liveTrack) return { ...homeTrackFacility, subtitle: baseSub };
-    const tariff = liveTrack.tariffs[0];
+    const tariff =
+      liveTrack.tariffs.find((tItem) => tItem.booking_type === 'MONTHLY_PASS') ??
+      liveTrack.tariffs[0];
     return {
       ...homeTrackFacility,
       title: liveTrack.name || homeTrackFacility.title,
       operationalStatus: liveTrack.operational_status ?? 'ACTIVE',
       subtitle: tariff
-        ? `${t('Monthly membership', 'പ്രതിമാസ അംഗത്വം')} • ₹${Number(tariff.base_price).toLocaleString('en-IN')}/${t('mo', 'മാസം')}`
+        ? `${t('Monthly membership')} • ₹${Number(tariff.base_price).toLocaleString('en-IN')}/${t('mo')}`
         : baseSub,
     };
   }, [facilities, t]);
@@ -212,12 +262,6 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
       'police-turf': '/bookings?venue=POLICE_TURF',
       'badminton-court': '/bookings?venue=BADMINTON_COURT',
     };
-    const fallbackSubMl: Record<HomeHourlyFacilityId, string> = {
-      'football-ground': 'മണിക്കൂർ നിരക്കിൽ ബുക്ക് ചെയ്യുക',
-      'police-turf': 'ഫുൾ അല്ലെങ്കിൽ ഹാഫ് കോർട്ട്',
-      'badminton-court': 'കോർട്ട് അടിസ്ഥാനത്തിൽ ബുക്ക് ചെയ്യുക',
-    };
-
     return homeHourlyFacilities.map((item) => {
       const live = facilities.find((f) => f.code === codeById[item.id]);
       const baseTariff =
@@ -228,8 +272,8 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
         operationalStatus: live?.operational_status ?? 'ACTIVE',
         subtitle:
           live && baseTariff
-            ? `${live.is_partitionable ? t('Full / half court', 'ഫുൾ / ഹാഫ് കോർട്ട്') : t('Book by hour', 'മണിക്കൂർ നിരക്ക്')} • ₹${Number(baseTariff.base_price).toLocaleString('en-IN')}/${t('hr', 'മണിക്കൂർ')}`
-            : t(item.subtitle, fallbackSubMl[item.id]),
+            ? `${live.is_partitionable ? t('Full / half court') : t('Book by hour')} • ₹${Number(baseTariff.base_price).toLocaleString('en-IN')}/${t('hr')}`
+            : item.subtitle,
       };
     });
   }, [facilities, t]);
@@ -267,55 +311,44 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
     };
   }, [user, myMemberships]);
 
+  const homeMonthlyActivity = useMemo(
+    () =>
+      computeHomeMonthlyActivity({
+        bookings: myBookings,
+        referenceDate: activityReferenceDate,
+      }),
+    [myBookings, activityReferenceDate]
+  );
+
   const liveUpcomingBooking = useMemo<HomeUpcomingBooking | null>(() => {
     if (!user) return null;
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const confirmedFuture = myBookings
-      .filter((b) => b.status === 'CONFIRMED' && b.booking_date_formatted >= todayStr)
-      .sort((a, b) =>
-        `${a.booking_date_formatted}T${a.start_time_formatted}`.localeCompare(
-          `${b.booking_date_formatted}T${b.start_time_formatted}`,
-        ),
-      );
-
-    const next = confirmedFuture[0];
+    const next = homeMonthlyActivity.upcomingConfirmedBookings[0];
     if (!next) return null;
+
+    const dateStr = next.booking_date_formatted || next.booking_date.slice(0, 10);
+    const startStr = next.start_time_formatted || next.start_time.slice(0, 5);
 
     return {
       label: 'Next confirmed booking',
       facilityName: next.facility?.name ?? 'Sports Facility',
-      dateTimeText: `${formatDisplayDate(next.booking_date_formatted)}, ${formatTime12h(
-        next.start_time_formatted,
-      )} • ${next.booking_code}`,
+      dateTimeText: `${formatDisplayDate(dateStr)}, ${formatTime12h(startStr)} • ${next.booking_code}`,
       ctaLabel: 'View Receipt',
       to: `/bookings/ticket?code=${encodeURIComponent(next.booking_code)}`,
     };
-  }, [user, myBookings]);
+  }, [user, homeMonthlyActivity.upcomingConfirmedBookings]);
 
   const activitySummary = useMemo<HomeActivitySummary>(() => {
     if (!user) return homeActivitySummary;
-    const confirmedBookings = myBookings.filter((b) => b.status === 'CONFIRMED');
-    const totalHours = confirmedBookings.reduce((sum, b) => {
-      const [sh, sm] = b.start_time_formatted.split(':').map(Number);
-      const [eh, em] = b.end_time_formatted.split(':').map(Number);
-      const hrs = Math.max(1, (eh * 60 + em - (sh * 60 + sm)) / 60);
-      return sum + hrs;
-    }, 0);
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const upcomingCount = confirmedBookings.filter(
-      (b) => b.booking_date_formatted >= todayStr,
-    ).length;
-
     return {
       title: 'Your activity',
       periodLabel: 'This month',
       stats: [
-        { id: 'bookings', value: confirmedBookings.length, label: 'Bookings' },
-        { id: 'hours-played', value: Math.round(totalHours), label: 'Hours booked' },
-        { id: 'coming-up', value: upcomingCount, label: 'Coming up' },
+        { id: 'bookings', value: homeMonthlyActivity.bookingsCount, label: 'Bookings' },
+        { id: 'hours-played', value: homeMonthlyActivity.hoursBooked, label: 'Hours booked' },
+        { id: 'coming-up', value: homeMonthlyActivity.comingUpCount, label: 'Coming up' },
       ],
     };
-  }, [user, myBookings]);
+  }, [user, homeMonthlyActivity]);
 
   const resolvedActiveMembership: HomeActiveMembership | null =
     activeMembership !== undefined
@@ -338,13 +371,13 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
   const rawGreeting = getDynamicGreeting();
   const greetingText =
     rawGreeting === 'Good morning'
-      ? t('Good morning', 'സുപ്രഭാതം')
+      ? t('Good morning')
       : rawGreeting === 'Good afternoon'
-        ? t('Good afternoon', 'ശുഭ ഉച്ച')
-        : t('Good evening', 'ശുഭ സായാഹ്നം');
+        ? t('Good afternoon')
+        : t('Good evening');
 
   return (
-    <div className="w-full max-w-[1200px] mx-auto px-4 md:px-6 pt-3 md:pt-5 pb-12 md:pb-16 relative z-10 flex-1 flex flex-col justify-start">
+    <div className="w-full max-w-[1200px] mx-auto px-4 md:px-6 pt-3 md:pt-5 pb-8 md:pb-10 relative z-10 flex-1 flex flex-col justify-start">
       {/* Top Section: Guest Editorial Hero OR Signed-In Personal Greeting */}
       {user ? (
         <section className="pt-2 pb-5 md:pt-5 md:pb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -365,12 +398,12 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
               >
                 <ShieldCheck className="w-3 h-3" />
                 {user.role === 'GOVT_PERSONNEL'
-                  ? t('Govt / Police', 'സർക്കാർ / പോലീസ്')
-                  : t('General Public', 'പൊതുജനം')}
+                  ? t('Govt / Police')
+                  : t('General Public')}
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                {t('Active Account', 'സജീവ അക്കൗണ്ട്')}
+                {t('Active Account')}
               </span>
             </div>
             <h1 className="font-display text-[34px] sm:text-[42px] md:text-[50px] font-extrabold text-[#111418] tracking-[-0.03em] leading-[1.06]">
@@ -392,14 +425,14 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
               className="h-10 px-4 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white text-[13.5px] font-semibold inline-flex items-center gap-2 shadow-[0_8px_20px_rgba(31,111,255,0.28)] transition"
             >
               <CalendarPlus className="w-4 h-4" />
-              <span>{t('Book a slot', 'സ്ലോട്ട് ബുക്ക് ചെയ്യുക')}</span>
+              <span>{t('Book a slot')}</span>
             </Link>
             <Link
               to="/my-bookings"
               className="h-10 px-4 rounded-full bg-white/85 hover:bg-white border border-white/95 text-[#111418] text-[13.5px] font-semibold inline-flex items-center gap-2 shadow-sm transition"
             >
               <ReceiptText className="w-4 h-4 text-[#1F6FFF]" />
-              <span>{t('My Bookings', 'എന്റെ ബുക്കിംഗുകൾ')}</span>
+              <span>{t('My Bookings')}</span>
             </Link>
             <Link
               to={resolvedActiveMembership?.to ?? '/membership'}
@@ -408,8 +441,8 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
               <CreditCard className="w-4 h-4 text-[#1F6FFF]" />
               <span>
                 {resolvedActiveMembership
-                  ? t('Track Receipt', 'ട്രാക്ക് രസീത്')
-                  : t('Track Pass', 'ട്രാക്ക് പാസ്')}
+                  ? t('Track Receipt')
+                  : t('Track Pass')}
               </span>
             </Link>
           </div>
@@ -430,17 +463,17 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
           >
             <div>
               <p className="text-[11.5px] font-bold uppercase tracking-[0.09em] text-[#0053CD]">
-                {t('Athletic Facilities', 'കായിക സൗകര്യങ്ങൾ')}
+                {t('Athletic Facilities')}
               </p>
               <h2 className="font-display text-[24px] md:text-[30px] font-bold text-[#111418] tracking-[-0.025em] leading-tight mt-0.5">
-                {t('Choose your arena', 'നിങ്ങളുടെ വേദി തിരഞ്ഞെടുക്കുക')}
+                {t('Choose your arena')}
               </h2>
             </div>
             <Link
               to="/bookings"
               className="text-[13.5px] md:text-[14px] font-semibold text-[#1F6FFF] hover:text-[#0053CD] inline-flex items-center gap-1.5 group self-start sm:self-auto"
             >
-              <span>{t('Check live slot availability', 'തത്സമയ സ്ലോട്ടുകൾ കാണുക')}</span>
+              <span>{t('Check live slot availability')}</span>
               <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
             </Link>
           </div>
@@ -464,7 +497,11 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
           ))}
 
           {user ? (
-            <ActivitySummaryCard summary={activitySummary} animationDelayMs={300} />
+            <ActivitySummaryCard
+              summary={activitySummary}
+              loading={!activityLoaded && myBookings.length === 0}
+              animationDelayMs={300}
+            />
           ) : (
             <GuestAccessCard animationDelayMs={300} />
           )}
@@ -476,17 +513,17 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-4">
               <div>
                 <p className="text-[11.5px] font-bold uppercase tracking-[0.09em] text-[#0053CD]">
-                  {t('More Sports Complex Venues', 'കൂടുതൽ കായിക വേദികൾ')}
+                  {t('More Sports Complex Venues')}
                 </p>
                 <h2 className="font-display text-[21px] md:text-[25px] font-bold text-[#111418] tracking-[-0.025em] leading-tight mt-0.5">
-                  {t('Additional Bookable Facilities', 'ലഭ്യമായ മറ്റ് കായിക വേദികൾ')}
+                  {t('Additional Bookable Facilities')}
                 </h2>
               </div>
               <Link
                 to="/bookings"
                 className="text-[13px] font-semibold text-[#1F6FFF] hover:text-[#0053CD] inline-flex items-center gap-1"
               >
-                <span>{t('View all venues', 'എല്ലാ വേദികളും കാണുക')}</span>
+                <span>{t('View all venues')}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </div>
@@ -517,17 +554,17 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
                         {isMaintenance ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
                             <Wrench className="w-3 h-3" />
-                            {t('Under Maintenance', 'അറ്റകുറ്റപ്പണിയിൽ')}
+                            {t('Under Maintenance')}
                           </span>
                         ) : isClosed ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
                             <AlertTriangle className="w-3 h-3" />
-                            {t('Closed', 'അടച്ചിരിക്കുന്നു')}
+                            {t('Closed')}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            {t('Open', 'തുറന്നിരിക്കുന്നു')}
+                            {t('Open')}
                           </span>
                         )}
                       </div>
@@ -536,7 +573,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
                         {fac.name}
                       </h3>
                       <p className="text-[12.5px] text-[#64748B] mt-1 line-clamp-2">
-                        {fac.description || fac.category || t('Sports Complex Facility', 'കായിക വേദി')}
+                        {fac.description || fac.category || t('Sports Complex Facility')}
                       </p>
                     </div>
 
@@ -548,7 +585,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
                       <span className="font-bold text-[#1F6FFF] tabular-nums">
                         {tariff
                           ? `₹${Number(tariff.base_price).toLocaleString('en-IN')}/${fac.booking_mode === 'MONTHLY_MEMBERSHIP_ONLY' ? 'mo' : 'hr'}`
-                          : t('View Slots', 'സ്ലോട്ടുകൾ')}
+                          : t('View Slots')}
                       </span>
                     </div>
                   </Link>
@@ -569,20 +606,14 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-4 md:mb-5">
               <div>
                 <p className="text-[11.5px] font-bold uppercase tracking-[0.09em] text-[#0053CD]">
-                  {t('Simple Access Flow', 'ലളിതമായ നടപടിക്രമം')}
+                  {t('Simple Access Flow')}
                 </p>
                 <h2 className="font-display text-[22px] md:text-[26px] font-bold text-[#111418] tracking-[-0.025em] leading-tight mt-0.5">
-                  {t(
-                    'From signup to confirmed receipt in three steps',
-                    'മൂന്ന് ഘട്ടങ്ങളിലൂടെ സ്ഥിരീകരിച്ച ബുക്കിംഗിലേക്ക്',
-                  )}
+                  {t('From signup to confirmed receipt in three steps')}
                 </h2>
               </div>
               <span className="text-[13px] font-medium text-[#6B7280]">
-                {t(
-                  'Instant activation • Transparent Public & Govt/Police tariffs',
-                  'ഉടൻ സജീവമാകും • സുതാര്യമായ ഫീസ് നിരക്കുകൾ',
-                )}
+                {t('Instant activation • Transparent Public & Govt/Police tariffs')}
               </span>
             </div>
 
@@ -599,15 +630,15 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
                         <Icon className="w-5 h-5" />
                       </div>
                       <span className="font-display text-[13px] font-bold text-[#9CA3AF] tracking-[0.06em] tabular-nums">
-                        {t('STEP', 'ഘട്ടം')} {item.step}
+                        {t('STEP')} {item.step}
                       </span>
                     </div>
                     <div>
                       <h3 className="font-display text-[17px] font-bold text-[#111418] tracking-[-0.015em]">
-                        {lang === 'ML' ? item.titleMl : item.title}
+                        {item.title}
                       </h3>
                       <p className="text-[13.5px] text-[#4B5563] leading-relaxed mt-1.5">
-                        {lang === 'ML' ? item.descriptionMl : item.description}
+                        {item.description}
                       </p>
                     </div>
                   </div>
@@ -615,31 +646,6 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
               })}
             </div>
           </section>
-
-          <footer className="mt-12 md:mt-16 pt-6 border-t border-black/[0.06] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-[#6B7280]">
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-lg bg-[#1F6FFF]/10 text-[#1F6FFF] flex items-center justify-center">
-                <Shield className="w-4 h-4" />
-              </span>
-              <span className="font-medium text-[#374151]">
-                {t(
-                  'Kannur City Police Sports Facilities Portal',
-                  'കണ്ണൂർ സിറ്റി പോലീസ് കായിക സൗകര്യ പോർട്ടൽ',
-                )}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-5 font-medium">
-              <Link to="/bookings" className="hover:text-[#1F6FFF] transition-colors">
-                {t('Hourly Bookings', 'മണിക്കൂർ ബുക്കിംഗുകൾ')}
-              </Link>
-              <Link to="/membership" className="hover:text-[#1F6FFF] transition-colors">
-                {t('Track Membership', 'ട്രാക്ക് അംഗത്വം')}
-              </Link>
-              <Link to="/login" className="hover:text-[#1F6FFF] transition-colors">
-                {t('Member Sign in', 'സൈൻ ഇൻ')}
-              </Link>
-            </div>
-          </footer>
         </>
       )}
     </div>

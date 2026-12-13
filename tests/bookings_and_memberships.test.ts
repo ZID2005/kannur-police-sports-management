@@ -11,7 +11,13 @@ import {
   UserRole,
 } from '@prisma/client';
 import { hashPassword } from '../src/utils/password';
-import { parseTimeToDate } from '../src/utils/time';
+import { getIndianFinancialYearCodeIst, getTodayIstDateStr, parseTimeToDate } from '../src/utils/time';
+
+function getFutureDateStr(daysFromNow: number): string {
+  const dt = new Date(`${getTodayIstDateStr()}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + daysFromNow);
+  return dt.toISOString().slice(0, 10);
+}
 
 // ============================================================================
 // In-Memory Relational Mock Store for Step 2 Integration Tests
@@ -648,7 +654,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
   // 1. SYNTHETIC TRACK 300-MEMBER CAPACITY & OFFICER REVIEW WORKFLOW
   // --------------------------------------------------------------------------
   describe('1. Synthetic Track Membership Engine (/api/memberships & /api/admin/memberships)', () => {
-    it('requires govt_service_proof_url for GOVT_PERSONNEL and generates KCP-GOV-2026-XXXX when provided', async () => {
+    it('requires govt_service_proof_url for GOVT_PERSONNEL and generates sequential KCP-MEM-000001 when provided', async () => {
       const govtCookie = await loginAs('si_anand');
 
       // Missing govt_service_proof_url -> 400
@@ -675,7 +681,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
 
       expect(validRes.status).toBe(201);
       const membership = validRes.body.data.membership;
-      expect(membership.pass_code).toMatch(/^KCP-GOV-2026-\d{4}$/);
+      expect(membership.pass_code).toBe('KCP-MEM-000001');
       expect(membership.status).toBe('PENDING_APPROVAL');
       expect(membership.payment_locked).toBe(true);
       // Govt tariff: 250 * 3 = 750 + 18% GST (135) = 885.00
@@ -699,7 +705,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
 
       expect(applyRes.status).toBe(201);
       const created = applyRes.body.data.membership;
-      expect(created.pass_code).toMatch(/^KCP-PUB-2026-\d{4}$/);
+      expect(created.pass_code).toBe('KCP-MEM-000001');
       expect(created.status).toBe('PENDING_APPROVAL');
 
       // Duplicate application while PENDING_APPROVAL must fail with 409
@@ -772,7 +778,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
         const id = `cap00000-0000-4000-8000-${String(i).padStart(12, '0')}`;
         mockMemberships.set(id, {
           id,
-          pass_code: `KCP-PUB-2026-${String(i).padStart(4, '0')}`,
+          pass_code: `KCP-MEM-${String(i).padStart(6, '0')}`,
           user_id: `usr00000-0000-4000-8000-${String(i).padStart(12, '0')}`,
           facility_id: FACILITY_IDS.SYNTHETIC_TRACK,
           duration_months: 1,
@@ -823,7 +829,8 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
     it('enforces Police Turf partitioning: HALF_A booking blocks FULL & HALF_A while leaving HALF_B open; FULL booking blocks all three', async () => {
       const priyaCookie = await loginAs('priya_mohan');
       const rahulCookie = await loginAs('rahul_nair');
-      const targetDate = '2026-12-10';
+      const targetDate = getFutureDateStr(3);
+      const expectedFy = getIndianFinancialYearCodeIst();
 
       // 1. Priya books HALF_A from 07:00 to 08:00 on POLICE_TURF
       const halfARes = await request(app)
@@ -838,7 +845,8 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
         });
 
       expect(halfARes.status).toBe(201);
-      expect(halfARes.body.data.booking.booking_code).toMatch(/^KCP-SLT-2026-\d{4}$/);
+      expect(halfARes.body.data.booking.booking_code).toBe(`KCP-${expectedFy}-000001`);
+      expect(halfARes.body.data.booking.booking_code.length).toBeLessThanOrEqual(16);
       expect(halfARes.body.data.booking.status).toBe('PENDING_PAYMENT');
       // Public HALF_COURT tariff: 800 + 18% GST (144) = 944.00
       expect(halfARes.body.data.booking.total_amount).toBe('944.00');
@@ -912,7 +920,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
     it('prevents concurrent double-booking race conditions on overlapping partitions (FULL vs HALF_A) via Serializable transaction + SELECT FOR UPDATE', async () => {
       const priyaCookie = await loginAs('priya_mohan');
       const rahulCookie = await loginAs('rahul_nair');
-      const raceDate = '2026-12-15';
+      const raceDate = getFutureDateStr(5);
 
       // Fire two overlapping reservations concurrently at the exact same instant (FULL vs HALF_A at 18:00)
       const [resA, resB] = await Promise.all([
@@ -953,7 +961,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
     it('masks authority_blocks as ALREADY_BOOKED on public API without leaking internal_reason, while exposing full details on admin API', async () => {
       const adminCookie = await loginAs('insp_rajeev');
       const priyaCookie = await loginAs('priya_mohan');
-      const blockDate = '2026-12-20';
+      const blockDate = getFutureDateStr(8);
       const confidentialReason =
         'Confidential District Police Superintendent Security Drill & Tactical Inspection';
 
@@ -1030,13 +1038,13 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
 
     it('blocks authority slot block when a CONFIRMED citizen booking exists unless force_override: true is supplied', async () => {
       const adminCookie = await loginAs('insp_rajeev');
-      const conflictDate = '2026-12-22';
+      const conflictDate = getFutureDateStr(10);
 
       // Seed a CONFIRMED citizen booking on FOOTBALL_GROUND at 10:00 - 11:00
       const confirmedId = '20000000-0000-4000-8000-000000000999';
       mockSlotBookings.set(confirmedId, {
         id: confirmedId,
-        booking_code: 'KCP-SLT-2026-9999',
+        booking_code: `KCP-${getIndianFinancialYearCodeIst()}-000099`,
         user_id: USER_IDS.PUBLIC_PRIYA,
         facility_id: FACILITY_IDS.FOOTBALL_GROUND,
         booking_date: new Date(`${conflictDate}T00:00:00.000Z`),
@@ -1078,7 +1086,7 @@ describe('Step 2: Facilities, Synthetic Track Memberships, Hourly Slot Engine, P
 
       expect(overrideRes.status).toBe(201);
       expect(overrideRes.body.data.authority_block.overridden_bookings).toContain(
-        'KCP-SLT-2026-9999'
+        `KCP-${getIndianFinancialYearCodeIst()}-000099`
       );
       expect(mockSlotBookings.get(confirmedId).status).toBe(SlotBookingStatus.CANCELLED);
     });

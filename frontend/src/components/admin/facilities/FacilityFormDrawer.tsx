@@ -2,12 +2,15 @@ import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   ApiAdminFacility,
+  BackendBookingLockMode,
+  BackendGstMode,
   CreateFacilityPayload,
   FacilityBookingMode,
   FacilityOperationalStatus,
   UpdateFacilityPayload,
 } from '@/api/client';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { computeClientGst, formatGstBadgeLabel } from '@/utils/gstCalc';
 
 interface FacilityFormDrawerProps {
   mode: 'create' | 'edit';
@@ -59,17 +62,36 @@ const STATUS_OPTIONS: Array<{
 ];
 
 function timeToMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(':').map(Number);
+  const trimmed = hhmm.trim();
+  if (trimmed === '24:00' || trimmed === '24:00:00') return 1440;
+  const [h, m] = trimmed.split(':').map(Number);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
   return h * 60 + m;
+}
+
+function endTimeToMinutes(hhmm: string, startMins: number): number {
+  const trimmed = hhmm.trim();
+  if (trimmed === '24:00' || trimmed === '24:00:00' || trimmed === '00:00' || trimmed === '00:00:00') {
+    return startMins > 0 ? 1440 : 0;
+  }
+  return timeToMinutes(trimmed);
+}
+
+function normalizeTimeInputValue(hhmm?: string | null, fallback = '22:00'): string {
+  if (!hhmm) return fallback;
+  const trimmed = hhmm.trim();
+  // HTML <input type="time"> only supports 00:00..23:59; represent 24:00 midnight as 00:00
+  if (trimmed === '24:00' || trimmed === '24:00:00') return '00:00';
+  return trimmed.slice(0, 5);
 }
 
 function formatTime12h(hhmm: string): string {
   const [hStr, mStr] = hhmm.split(':');
   const h = Number.parseInt(hStr ?? '0', 10);
   if (!Number.isFinite(h)) return hhmm;
-  const suffix = h >= 12 ? 'PM' : 'AM';
-  const hour12 = h % 12 || 12;
+  const normalizedH = h % 24;
+  const suffix = normalizedH >= 12 ? 'PM' : 'AM';
+  const hour12 = normalizedH % 12 || 12;
   return `${String(hour12).padStart(2, '0')}:${mStr ?? '00'} ${suffix}`;
 }
 
@@ -89,18 +111,33 @@ export function FacilityFormDrawer({
   const [bookingMode, setBookingMode] = useState<FacilityBookingMode>(
     facility?.booking_mode ?? 'HOURLY_SLOTS'
   );
+  const [bookingLockMode, setBookingLockMode] = useState<BackendBookingLockMode>(
+    facility?.booking_lock_mode ??
+      (facility?.booking_mode === 'MONTHLY_MEMBERSHIP_ONLY' ? 'SHARED_CAPACITY' : 'EXCLUSIVE')
+  );
   const [isPartitionable, setIsPartitionable] = useState<boolean>(
     facility?.is_partitionable ?? false
   );
-  const [maxCapacity, setMaxCapacity] = useState(String(facility?.max_capacity_per_slot ?? 2));
-  const [operatingStart, setOperatingStart] = useState(facility?.operating_start ?? '05:00');
-  const [operatingEnd, setOperatingEnd] = useState(facility?.operating_end ?? '22:00');
+  const [maxCapacity, setMaxCapacity] = useState(
+    String(facility?.slot_capacity ?? facility?.max_capacity_per_slot ?? 2)
+  );
+  const [operatingStart, setOperatingStart] = useState(
+    normalizeTimeInputValue(facility?.operating_start, '05:00')
+  );
+  const [operatingEnd, setOperatingEnd] = useState(
+    normalizeTimeInputValue(facility?.operating_end, '22:00')
+  );
   const [slotDurationMins, setSlotDurationMins] = useState(
     String(facility?.slot_duration_mins ?? 60)
   );
   const [dailyHourCap, setDailyHourCap] = useState(String(facility?.daily_user_hour_cap ?? 2));
   const [publicRate, setPublicRate] = useState(String(facility?.pricing.public_rate ?? 500));
   const [govtRate, setGovtRate] = useState(String(facility?.pricing.govt_rate ?? 300));
+  const [gstPercent, setGstPercent] = useState(String(facility?.pricing.gst_percent ?? 18));
+  const [gstMode, setGstMode] = useState<BackendGstMode>(
+    facility?.gst_mode ?? facility?.pricing.gst_mode ?? 'EXCLUSIVE'
+  );
+  const [revisionReason, setRevisionReason] = useState('');
   const [halfPublicRate, setHalfPublicRate] = useState(
     facility?.pricing.half_court_public_rate != null
       ? String(facility.pricing.half_court_public_rate)
@@ -131,7 +168,7 @@ export function FacilityFormDrawer({
 
   const schedulePreview = useMemo(() => {
     const startMins = timeToMinutes(operatingStart);
-    const endMins = timeToMinutes(operatingEnd);
+    const endMins = endTimeToMinutes(operatingEnd, startMins);
     const step = Number.parseInt(slotDurationMins, 10) || 60;
     if (endMins <= startMins) {
       return { valid: false, count: 0, step };
@@ -143,14 +180,29 @@ export function FacilityFormDrawer({
   const pricingPreview = useMemo(() => {
     const pub = Number.parseFloat(publicRate);
     const gov = Number.parseFloat(govtRate);
+    const gst = Number.parseFloat(gstPercent);
     const pubValid = Number.isFinite(pub) && pub >= 0;
     const govValid = Number.isFinite(gov) && gov >= 0;
-    const pubInclGst = pubValid ? Math.round(pub * 1.18) : 0;
-    const govInclGst = govValid ? Math.round(gov * 1.18) : 0;
+    const gstValid = Number.isFinite(gst) && gst >= 0 && gst <= 100;
+    const gstVal = gstValid ? gst : 0;
+    const pubCalc = computeClientGst(pubValid ? pub : 0, gstVal, gstMode);
+    const govCalc = computeClientGst(govValid ? gov : 0, gstVal, gstMode);
     const concessionPct =
       pubValid && govValid && pub > 0 && gov < pub ? Math.round(((pub - gov) / pub) * 100) : 0;
-    return { pubValid, govValid, pubInclGst, govInclGst, concessionPct };
-  }, [publicRate, govtRate]);
+    return {
+      pubValid,
+      govValid,
+      gstValid,
+      gstVal,
+      pubInclGst: pubCalc.totalPayable,
+      pubTaxable: pubCalc.taxableSubtotal,
+      pubGstAmt: pubCalc.gstAmount,
+      govInclGst: govCalc.totalPayable,
+      govTaxable: govCalc.taxableSubtotal,
+      govGstAmt: govCalc.gstAmount,
+      concessionPct,
+    };
+  }, [publicRate, govtRate, gstPercent, gstMode]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,7 +218,8 @@ export function FacilityFormDrawer({
       setErrorMessage('Please enter a facility category.');
       return;
     }
-    if (timeToMinutes(operatingEnd) <= timeToMinutes(operatingStart)) {
+    const startMins = timeToMinutes(operatingStart);
+    if (endTimeToMinutes(operatingEnd, startMins) <= startMins) {
       setErrorMessage('Operating end time must be strictly after operating start time.');
       return;
     }
@@ -177,6 +230,7 @@ export function FacilityFormDrawer({
     const parsedDailyCap = Number.parseInt(dailyHourCap, 10);
     const parsedPublicRate = Number.parseFloat(publicRate);
     const parsedGovtRate = Number.parseFloat(govtRate);
+    const parsedGstPercent = Number.parseFloat(gstPercent);
 
     if (!Number.isFinite(parsedCourtCount) || parsedCourtCount < 1 || parsedCourtCount > 100) {
       setErrorMessage('Court / lane count must be between 1 and 100.');
@@ -196,6 +250,10 @@ export function FacilityFormDrawer({
     }
     if (!Number.isFinite(parsedGovtRate) || parsedGovtRate < 0) {
       setErrorMessage('Please enter a valid Govt/Police fee rate.');
+      return;
+    }
+    if (!Number.isFinite(parsedGstPercent) || parsedGstPercent < 0 || parsedGstPercent > 100) {
+      setErrorMessage('GST percentage must be between 0% and 100%.');
       return;
     }
 
@@ -228,23 +286,30 @@ export function FacilityFormDrawer({
     setSubmitting(true);
 
     try {
-      const payload: CreateFacilityPayload = {
+      const payload: CreateFacilityPayload & { revision_reason?: string } = {
         name: trimmedName,
         category: trimmedCategory,
         court_count: parsedCourtCount,
         court_unit_label: courtUnitLabel.trim() || 'Courts',
         operational_status: operationalStatus,
         max_capacity_per_slot: parsedMaxCap,
+        slot_capacity: parsedMaxCap,
         operating_start: operatingStart,
         operating_end: operatingEnd,
         slot_duration_mins: Number.isFinite(parsedSlotDuration) ? parsedSlotDuration : 60,
         daily_user_hour_cap: parsedDailyCap,
         is_partitionable: isPartitionable,
         booking_mode: bookingMode,
+        booking_lock_mode: bookingLockMode,
+        gst_mode: gstMode,
         public_rate: parsedPublicRate,
         govt_rate: parsedGovtRate,
+        gst_percent: Math.round(parsedGstPercent * 100) / 100,
         ...(parsedHalfPublic !== undefined ? { half_court_public_rate: parsedHalfPublic } : {}),
         ...(parsedHalfGovt !== undefined ? { half_court_govt_rate: parsedHalfGovt } : {}),
+        ...(mode === 'edit' && revisionReason.trim()
+          ? { revision_reason: revisionReason.trim() }
+          : {}),
         description: description.trim(),
       };
 
@@ -671,6 +736,54 @@ export function FacilityFormDrawer({
                 )}
               </div>
 
+              {/* Booking Lock Mode: Exclusive vs Shared Capacity */}
+              <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-200/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-slate-700">
+                    Slot Locking Mode
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400">
+                    {bookingLockMode === 'SHARED_CAPACITY'
+                      ? 'Multi-seat shared access'
+                      : 'Exclusive venue / half lock'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBookingLockMode('EXCLUSIVE')}
+                    className={`px-3.5 py-2.5 rounded-2xl border text-left transition-all ${
+                      bookingLockMode === 'EXCLUSIVE'
+                        ? 'bg-[#EFF5FF]/90 border-[#165DF5]/65 ring-2 ring-[#165DF5]/15'
+                        : 'admin-glass-chip'
+                    }`}
+                  >
+                    <div className="font-display text-[12.5px] font-bold text-[#0F172A]">
+                      Exclusive Lock
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Booking locks the slot (or turf half) immediately
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBookingLockMode('SHARED_CAPACITY')}
+                    className={`px-3.5 py-2.5 rounded-2xl border text-left transition-all ${
+                      bookingLockMode === 'SHARED_CAPACITY'
+                        ? 'bg-emerald-50/90 border-emerald-500/65 ring-2 ring-emerald-500/15'
+                        : 'admin-glass-chip'
+                    }`}
+                  >
+                    <div className="font-display text-[12.5px] font-bold text-[#0F172A]">
+                      Shared Capacity
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Non-blocking until Max Cap / Slot is reached
+                    </div>
+                  </button>
+                </div>
+              </div>
+
               {/* Modern Toggle Switch: Half-Court Partitioning */}
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/60">
                 <div className="flex flex-col">
@@ -715,10 +828,49 @@ export function FacilityFormDrawer({
                     Fee Schedule ({bookingMode === 'MONTHLY_MEMBERSHIP_ONLY' ? 'Per Month' : 'Per Hour'})
                   </span>
                 </div>
-                <span className="text-[11px] font-semibold text-slate-400">+ 18% GST</span>
+                <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                  {formatGstBadgeLabel(pricingPreview.gstVal, gstMode)}
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* GST Billing Mode Toggle */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-semibold text-slate-700">GST Billing Mode</span>
+                <div
+                  role="radiogroup"
+                  aria-label="Facility GST billing mode"
+                  className="grid grid-cols-2 gap-1 p-1 rounded-full bg-slate-200/55 border border-white/80"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={gstMode === 'EXCLUSIVE'}
+                    onClick={() => setGstMode('EXCLUSIVE')}
+                    className={`h-9 rounded-full text-[12px] font-semibold transition-all ${
+                      gstMode === 'EXCLUSIVE'
+                        ? 'bg-white text-[#165DF5] shadow-xs ring-1 ring-[#DCE8FE]'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Exclusive (+GST)
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={gstMode === 'INCLUSIVE'}
+                    onClick={() => setGstMode('INCLUSIVE')}
+                    className={`h-9 rounded-full text-[12px] font-semibold transition-all ${
+                      gstMode === 'INCLUSIVE'
+                        ? 'bg-white text-emerald-700 shadow-xs ring-1 ring-emerald-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Inclusive (Incl. GST)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor="facility-public-rate"
@@ -734,7 +886,7 @@ export function FacilityFormDrawer({
                       id="facility-public-rate"
                       type="number"
                       min={0}
-                      step="1"
+                      step="0.01"
                       required
                       value={publicRate}
                       onChange={(e) => setPublicRate(e.target.value)}
@@ -758,7 +910,7 @@ export function FacilityFormDrawer({
                       id="facility-govt-rate"
                       type="number"
                       min={0}
-                      step="1"
+                      step="0.01"
                       required
                       value={govtRate}
                       onChange={(e) => setGovtRate(e.target.value)}
@@ -766,19 +918,75 @@ export function FacilityFormDrawer({
                     />
                   </div>
                 </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="facility-gst-percent"
+                    className="text-[12.5px] font-semibold text-slate-700"
+                  >
+                    GST Rate (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="facility-gst-percent"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.01"
+                      required
+                      value={gstPercent}
+                      onChange={(e) => setGstPercent(e.target.value)}
+                      className={`${INPUT_CLASS} pr-8 font-bold tabular-nums`}
+                    />
+                    <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-[13px] pointer-events-none">
+                      %
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick GST Preset Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-400 mr-0.5">GST slabs:</span>
+                {[0, 5, 12, 18].map((slab) => {
+                  const active = Math.abs(pricingPreview.gstVal - slab) < 0.001;
+                  return (
+                    <button
+                      key={slab}
+                      type="button"
+                      onClick={() => setGstPercent(String(slab))}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                        active
+                          ? 'admin-glass-btn-primary !py-0.5 !px-2.5'
+                          : 'admin-glass-chip text-slate-600 hover:text-[#165DF5]'
+                      }`}
+                    >
+                      {slab}%
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Live GST Checkout Calculation Strip */}
-              {pricingPreview.pubValid && pricingPreview.govValid && (
+              {pricingPreview.pubValid && pricingPreview.govValid && pricingPreview.gstValid && (
                 <div className="rounded-2xl bg-white/80 border border-slate-200/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] tabular-nums">
                   <span className="text-slate-600">
-                    Checkout incl. GST:{' '}
+                    {gstMode === 'INCLUSIVE'
+                      ? `Checkout (${formatGstBadgeLabel(pricingPreview.gstVal, gstMode)}): `
+                      : `Checkout (${formatGstBadgeLabel(pricingPreview.gstVal, gstMode)}): `}
                     <strong className="text-[#0F172A]">
-                      ₹{pricingPreview.pubInclGst.toLocaleString('en-IN')}
+                      ₹{pricingPreview.pubInclGst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </strong>{' '}
-                    Public ·{' '}
+                    Public
+                    {gstMode === 'INCLUSIVE' && (
+                      <span className="text-[11px] text-slate-400">
+                        {' '}
+                        (Taxable ₹{pricingPreview.pubTaxable.toFixed(2)} + GST ₹{pricingPreview.pubGstAmt.toFixed(2)})
+                      </span>
+                    )}{' '}
+                    ·{' '}
                     <strong className="text-[#165DF5]">
-                      ₹{pricingPreview.govInclGst.toLocaleString('en-IN')}
+                      ₹{pricingPreview.govInclGst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </strong>{' '}
                     Govt/Police
                   </span>
@@ -829,6 +1037,29 @@ export function FacilityFormDrawer({
                       className={`${INPUT_CLASS} text-[#165DF5] tabular-nums`}
                     />
                   </div>
+                </div>
+              )}
+
+              {mode === 'edit' && (
+                <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-200/60">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="facility-revision-reason"
+                      className="text-[12.5px] font-semibold text-slate-700"
+                    >
+                      Revision Reason / Dept. Order Ref
+                    </label>
+                    <span className="text-[11px] text-slate-400">Optional</span>
+                  </div>
+                  <input
+                    id="facility-revision-reason"
+                    type="text"
+                    maxLength={500}
+                    value={revisionReason}
+                    onChange={(e) => setRevisionReason(e.target.value)}
+                    placeholder='e.g., "Annual Fee Revision 2027" or "GO Ref #142"'
+                    className={INPUT_CLASS}
+                  />
                 </div>
               )}
 

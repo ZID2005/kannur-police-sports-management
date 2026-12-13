@@ -1,0 +1,201 @@
+/* Minimalist error page card with halftone dot-fade typography and blur-in motion. */
+.dh-oops {
+  container: dh-oops / inline-size;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 24px;
+  background: var(--dh-bg, #f7f9fc);
+  color: var(--dh-fg, #171717);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dh-oops *,
+.dh-oops *::before,
+.dh-oops *::after {
+  box-sizing: border-box;
+}
+
+.dh-oops-card {
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --accent: var(--dh-accent, #2563ff);
+  --line: color-mix(in srgb, var(--dh-fg, #171717) 9%, transparent);
+  display: grid;
+  grid-template-rows: 1fr;
+  justify-items: center;
+  width: 100%;
+  max-width: 720px;
+  min-height: 440px;
+  margin: 0 auto;
+  padding: 40px 24px 48px;
+  border-radius: 14px;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 10%, transparent);
+}
+
+.dh-oops-page {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  animation: dh-oops-in 0.5s var(--ease) both;
+}
+
+.dh-oops-page[hidden] {
+  display: none;
+}
+
+.dh-oops-page :is(h2, p) {
+  margin: 0;
+  font-weight: 500;
+}
+
+/* The big figure is the accent, breaking up into dots as it goes down. */
+.dh-oops-code {
+  background: linear-gradient(color-mix(in srgb, var(--accent) 82%, #000), var(--accent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-mask-image: linear-gradient(#000 30%, transparent 92%), radial-gradient(circle, #000 1.5px, transparent 1.9px);
+  mask-image: linear-gradient(#000 30%, transparent 92%), radial-gradient(circle, #000 1.5px, transparent 1.9px);
+  -webkit-mask-size: auto, 6px 6px;
+  mask-size: auto, 6px 6px;
+  padding: 0 0.08em;
+  color: transparent;
+  font-size: min(26cqi, 184px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.dh-oops-page h2 {
+  margin-top: 4px;
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.02em;
+}
+
+.dh-oops-page h2 + p {
+  max-width: 36ch;
+  margin-top: 2px;
+  color: var(--dh-muted, #5c5c5c);
+  font-weight: 400;
+}
+
+.dh-oops-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.dh-oops-actions :is(a, button) {
+  display: grid;
+  place-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--dh-raised, #fff);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 10%, transparent);
+  color: var(--dh-fg, #171717);
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    scale 0.15s var(--ease),
+    filter 0.15s var(--ease);
+}
+
+.dh-oops-actions :is(a, button).dh-oops-main {
+  background: linear-gradient(color-mix(in srgb, var(--accent) 84%, #fff), var(--accent));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    0 0 0 1px color-mix(in srgb, var(--accent) 78%, #000),
+    0 1px 2px color-mix(in srgb, var(--dh-fg, #171717) 22%, transparent);
+  color: var(--dh-on-accent, #fff);
+}
+
+.dh-oops-actions :is(a, button):active {
+  scale: 0.97;
+}
+
+.dh-oops-actions :is(a, button):focus-visible {
+  outline: 2px solid var(--dh-faint, #8a8a8a);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dh-oops-actions :is(a, button):hover {
+    filter: brightness(1.06);
+  }
+}
+
+@media (max-width: 560px) {
+  .dh-oops {
+    padding: 12px;
+  }
+}
+
+@container dh-oops (max-width: 560px) {
+  .dh-oops {
+    padding: 12px;
+  }
+
+  .dh-oops-card {
+    min-height: 460px;
+    padding: 32px 20px 40px;
+    border-radius: 14px;
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .dh-oops-code {
+    font-size: 34cqi;
+  }
+
+  .dh-oops-actions {
+    flex-direction: column;
+    align-self: stretch;
+    justify-self: stretch;
+  }
+
+  .dh-oops-actions :is(a, button) {
+    height: 44px;
+  }
+}
+
+@keyframes dh-oops-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-oops-page {
+    animation: dh-oops-fade 0.2s both;
+  }
+
+  .dh-oops-actions :is(a, button) {
+    transition: none;
+  }
+}
+
+@keyframes dh-oops-fade {
+  from {
+    opacity: 0;
+  }
+}

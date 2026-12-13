@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
-import { AccountStatus, UserRole } from '@prisma/client';
+import { AccountStatus, GovtVerificationStatus, UserRole } from '@prisma/client';
 import { hashPassword } from '../src/utils/password';
 
 // In-memory mock store for unit/integration verification without requiring live PostgreSQL
@@ -49,6 +49,13 @@ vi.mock('../src/config/database', () => {
             email: data.email ?? null,
             role: data.role ?? UserRole.PUBLIC,
             account_status: data.account_status ?? AccountStatus.ACTIVE,
+            govtVerificationStatus: data.govtVerificationStatus ?? GovtVerificationStatus.NONE,
+            penNumber: data.penNumber ?? null,
+            govtDepartment: data.govtDepartment ?? null,
+            govtSubmittedAt: data.govtSubmittedAt ?? null,
+            govtReviewedAt: data.govtReviewedAt ?? null,
+            govtReviewedById: data.govtReviewedById ?? null,
+            govtReviewNote: data.govtReviewNote ?? null,
             ban_reason: data.ban_reason ?? null,
             profile_photo_url: data.profile_photo_url ?? null,
             gender: data.gender ?? null,
@@ -177,10 +184,15 @@ describe('Step 1: Authentication, RBAC & Strict Proposal Constraints', () => {
     'email',
     'full_name',
     'gender',
+    'govtDepartment',
+    'govtReviewNote',
+    'govtVerificationStatus',
     'id',
     'is_registered_sportsperson',
+    'must_change_password',
     'office_address',
     'parent_name',
+    'penNumber',
     'permanent_address',
     'pin_code',
     'present_address',
@@ -218,22 +230,29 @@ describe('Step 1: Authentication, RBAC & Strict Proposal Constraints', () => {
     expect(Object.keys(meRes.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
   });
 
-  it('registers a GOVT_PERSONNEL account cleanly without government ID or mobile number fields', async () => {
+  it('registers a GOVT_PERSONNEL account with valid 6-digit PEN number in PENDING status without mobile/government ID fields', async () => {
     const res = await request(app).post('/api/auth/register').send({
       username: 'si_anand_kcp',
       password: 'GovtOfficer@2026!',
       full_name: 'SI Anandakrishnan M.',
       role: 'GOVT_PERSONNEL',
+      penNumber: '482915',
+      govtDepartment: 'Kannur Town Police Station',
     });
 
     expect(res.status).toBe(201);
     expect(res.body.data.user.role).toBe('GOVT_PERSONNEL');
+    expect(res.body.data.user.govtVerificationStatus).toBe('PENDING');
+    expect(res.body.data.user.penNumber).toBe('482915');
+    expect(res.body.data.user.govtDepartment).toBe('Kannur Town Police Station');
     expect(Object.keys(res.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
 
     const cookies = res.headers['set-cookie'];
     const meRes = await request(app).get('/api/auth/me').set('Cookie', cookies);
     expect(meRes.status).toBe(200);
     expect(meRes.body.data.user.role).toBe('GOVT_PERSONNEL');
+    expect(meRes.body.data.user.govtVerificationStatus).toBe('PENDING');
+    expect(meRes.body.data.user.penNumber).toBe('482915');
     expect(Object.keys(meRes.body.data.user).sort()).toEqual(EXPECTED_USER_KEYS);
   });
 

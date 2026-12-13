@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import {
   AdminMembershipFilterQuery,
   ApplyMembershipInput,
+  RenewMyMembershipInput,
   ReviewMembershipInput,
   UpdateMembershipPeriodInput,
 } from './memberships.schema';
@@ -45,6 +46,47 @@ export class MembershipsController {
   }
 
   /**
+   * GET /api/memberships/:membershipId/id-card
+   * Returns live Member ID Card payload with signed Gate QR URL (owner only, zero admin_receipt_no).
+   */
+  static async getMemberIdCard(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await MembershipsService.getMemberIdCard(
+        req.params.membershipId,
+        req.user!
+      );
+
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/memberships/:membershipId/id-card-saved
+   * Marks `id_card_saved_at = new Date()` for the owner's membership, unlocking the mandatory Save ID Card gate.
+   */
+  static async markIdCardSaved(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await MembershipsService.markIdCardSaved(
+        req.params.membershipId,
+        req.user!
+      );
+
+      res.status(200).json({
+        success: true,
+        message: 'Official Member ID Card marked as saved.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * PATCH /api/memberships/:id/period
    */
   static async updatePeriod(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -59,6 +101,37 @@ export class MembershipsController {
       res.status(200).json({
         success: true,
         message: 'Membership period updated successfully.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/memberships/:membershipId/renew
+   * Self-service online renewal for a logged-in member's own subscription.
+   */
+  static async renewMyMembership(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const payload = (req.body ?? {}) as RenewMyMembershipInput;
+      const result = await MembershipsService.renewMyMembershipOnline(
+        req.params.membershipId,
+        req.user!,
+        payload
+      );
+
+      const isGatewayOrder =
+        result &&
+        typeof result === 'object' &&
+        'provider' in result &&
+        (result as Record<string, unknown>).provider === 'razorpay';
+
+      res.status(200).json({
+        success: true,
+        message: isGatewayOrder
+          ? 'Razorpay renewal payment order prepared cleanly.'
+          : 'Membership renewed online successfully.',
         data: result,
       });
     } catch (error) {

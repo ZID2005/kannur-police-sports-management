@@ -15,7 +15,7 @@ export const authPageContent: AuthPageContent = {
   subtitle: 'Sign in to book facilities and manage your reservations.',
   signInTabLabel: 'Sign in',
   createAccountTabLabel: 'Create account',
-  usernamePlaceholder: 'Username',
+  usernamePlaceholder: 'name@example.com or @username',
   passwordPlaceholder: 'Password',
   createUsernamePlaceholder: 'Username *',
   createPasswordPlaceholder: 'Password *',
@@ -23,10 +23,10 @@ export const authPageContent: AuthPageContent = {
   passwordRequirementHint: 'Use at least 8 characters.',
   forgotPasswordLabel: 'Forgot password?',
   forgotPasswordNotice:
-    'Please contact the Kannur City Police Sports Cell office desk with your registered username for password reset assistance.',
+    'Please contact the Kannur City Police Sports Cell office desk with your registered email, username, or full name for password reset assistance.',
   signInCtaLabel: 'Sign in',
   createAccountCtaLabel: 'Create account',
-  signInErrorMessage: 'Username or password is incorrect.',
+  signInErrorMessage: 'Invalid email, username, or password.',
   passwordMismatchErrorMessage: 'Passwords do not match.',
   passwordLengthErrorMessage: 'Use at least 8 characters.',
   termsPrefixText: 'I accept the',
@@ -36,7 +36,7 @@ export const authPageContent: AuthPageContent = {
   termsSummaryText:
     'Facility bookings and synthetic track memberships are subject to Kannur City Police sports complex regulations, scheduled slot timings, and confirmed fee receipts.',
   privacySummaryText:
-    'Your portal account uses username and password sign-in only and stores just your username, display name, user category, and official booking receipt records.',
+    'Your portal account uses email/username and password sign-in only and stores just your email address, username, display name, user category, and official booking receipt records.',
 };
 
 export const authMockCredentials: AuthMockCredentials = {

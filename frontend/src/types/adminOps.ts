@@ -2,7 +2,7 @@
  * Payments & Financial Ledger Types
  * ========================================================================== */
 
-import type { BackendPaymentMode, BackendPaymentStatus } from '@/api/client';
+import type { BackendPaymentMode, BackendPaymentStatus, BackendRefundStatus } from '@/api/client';
 
 export type PaymentStatusFilterId = 'ALL' | BackendPaymentStatus;
 export type PaymentUserCategoryFilterId = 'ALL' | 'PUBLIC' | 'GOVT_PERSONNEL';
@@ -26,6 +26,7 @@ export interface PaymentSummaryCardData {
 export interface PaymentTransactionRow {
   id: string;
   receiptId: string;
+  memberAdminReceiptNo?: string | null;
   bookingOrPassRef: string;
   isoTimestamp: string;
   dateLabel: string;
@@ -41,6 +42,9 @@ export interface PaymentTransactionRow {
   facilityPurpose: string;
   paymentMode: BackendPaymentMode;
   paymentModeLabel: string;
+  paymentChannel?: string | null;
+  externalReferenceNo?: string | null;
+  notes?: string | null;
   baseFee: number;
   concessionDiscount: number;
   concessionPercent: number;
@@ -48,13 +52,22 @@ export interface PaymentTransactionRow {
   gstRate: number;
   gstAmount: number;
   finalTotalPaid: number;
+  quotedTotal: number;
   baseFeeFormatted: string;
   concessionDiscountFormatted: string;
   taxableSubtotalFormatted: string;
   gstAmountFormatted: string;
   totalPaidFormatted: string;
+  quotedTotalFormatted: string;
   status: BackendPaymentStatus;
   statusLabel: string;
+  gatewayProvider?: string | null;
+  gatewayOrderId?: string | null;
+  gatewayPaymentId?: string | null;
+  gatewayRefundId?: string | null;
+  refundedAmount?: string | null;
+  refundStatus?: BackendRefundStatus | null;
+  refundedAt?: string | null;
   recordedByOfficerName: string | null;
 }
 

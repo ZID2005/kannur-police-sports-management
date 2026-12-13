@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { createInMemoryPrisma } from '../src/config/inMemoryDb';
-import { formatDateOnly } from '../src/utils/time';
+import { getIndianFinancialYearCodeIst } from '../src/utils/time';
+import { getTodayIstDateStr } from '../src/utils/time';
 
 let activeDb = createInMemoryPrisma();
 
@@ -28,7 +29,7 @@ async function loginAs(username: string, password: string): Promise<string[]> {
 }
 
 describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (/api/admin/payments)', () => {
-  const todayStr = formatDateOnly(new Date());
+  const todayStr = getTodayIstDateStr();
 
   beforeEach(() => {
     activeDb = createInMemoryPrisma();
@@ -330,8 +331,9 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
       expect(summary.total_revenue).toBe('6726.00');
       expect(summary.pending_amount).toBe('1711.00');
 
+      const currentFy = getIndianFinancialYearCodeIst();
       // Inspect individual pricing breakdowns
-      const govtFootball = payments.find((p: any) => p.receipt_no === 'RCP-KCP-2026-4003');
+      const govtFootball = payments.find((p: any) => p.receipt_no === `KCP-${currentFy}-000003`);
       expect(govtFootball.user_category).toBe('GOVT_PERSONNEL');
       expect(govtFootball.pricing_breakdown).toEqual({
         base_fee: '2000.00',
@@ -344,7 +346,7 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
       });
 
       const govtBadmintonPending = payments.find(
-        (p: any) => p.receipt_no === 'RCP-KCP-2026-4008'
+        (p: any) => p.receipt_no === `KCP-${currentFy}-000008`
       );
       expect(govtBadmintonPending.status).toBe('PENDING_RECONCILIATION');
       expect(govtBadmintonPending.pricing_breakdown).toEqual({
@@ -357,7 +359,7 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
         final_total_paid: '295.00',
       });
 
-      const publicTrack = payments.find((p: any) => p.receipt_no === 'RCP-KCP-2026-4001');
+      const publicTrack = payments.find((p: any) => p.receipt_no === `KCP-${currentFy}-000001`);
       expect(publicTrack.user_category).toBe('PUBLIC');
       expect(publicTrack.pricing_breakdown).toEqual({
         base_fee: '1500.00',
@@ -426,7 +428,7 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
       expect(csvRes.text).toContain(
         'base_fee,concession_discount,taxable_subtotal,gst_rate_percent,gst_amount,final_total_paid'
       );
-      expect(csvRes.text).toContain('RCP-KCP-2026-4003');
+      expect(csvRes.text).toContain(`KCP-${currentFy}-000003`);
       expect(csvRes.text).toContain('2000.00,800.00,1200.00,18,216.00,1416.00');
     });
 
@@ -448,13 +450,15 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
         paymentsBefore.body.data.summary.total_revenue
       );
 
-      // Record an offline office receipt for SI Anand's PENDING_PAYMENT Badminton booking (KCP-SLT-2026-3002: ₹295.00)
+      const currentFy = getIndianFinancialYearCodeIst();
+      const anandBadmintonCode = `KCP-${currentFy}-000008`;
+      // Record an offline office receipt for SI Anand's PENDING_PAYMENT Badminton booking (KCP-<FY>-000008: ₹295.00)
       const receiptRes = await request(app)
         .post('/api/admin/payments/office-receipt')
         .set('Cookie', adminCookie)
         .send({
           reference_type: 'SLOT_BOOKING',
-          pass_or_booking_code: 'KCP-SLT-2026-3002',
+          pass_or_booking_code: anandBadmintonCode,
           treasury_challan_no: 'TR-KCP-2026-7788',
           remarks: 'Counter receipt verified at Police Welfare Desk',
         });
@@ -464,9 +468,10 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
         'receipt',
         'slot_booking',
       ]);
+      expect(receiptRes.body.data.payment.receipt_no).toBe(anandBadmintonCode);
       expect(receiptRes.body.data.receipt).toMatchObject({
-        receipt_no: receiptRes.body.data.payment.receipt_no,
-        booking_or_pass_code: 'KCP-SLT-2026-3002',
+        receipt_no: anandBadmintonCode,
+        booking_or_pass_code: anandBadmintonCode,
         facility_code: 'BADMINTON_COURT',
         user_category: 'GOVT_PERSONNEL',
         payment_mode: 'OFFICE_RECEIPT',
@@ -553,26 +558,48 @@ describe('Admin Immutable Audit Log (/api/admin/audit-logs) & Financial Ledger (
         'account_status',
         'active_pass_code',
         'active_pass_plan',
+        'admin_receipt_no',
         'association_details',
         'city_locality',
         'confirmed_bookings_count',
         'created_at',
         'date_of_birth',
+        'days_overdue',
+        'days_remaining',
         'designation',
         'email',
         'full_name',
         'gender',
+        'govtDepartment',
+        'govtReviewNote',
+        'govtVerificationStatus',
+        'govt_department',
+        'govt_verification_status',
         'id',
         'is_registered_sportsperson',
+        'membership_duration_months',
+        'membership_facility_code',
+        'membership_facility_name',
+        'membership_id',
+        'membership_is_police_waiver',
+        'membership_pass_code',
+        'membership_session_window',
+        'membership_status',
+        'must_change_password',
         'office_address',
         'parent_name',
+        'penNumber',
+        'pen_number',
         'permanent_address',
         'pin_code',
         'present_address',
+        'renewal_fee_preview',
+        'renewal_status',
         'role',
         'sport_discipline',
         'track_purpose',
         'username',
+        'valid_until',
       ];
       for (const member of membersRes.body.data.members) {
         expect(Object.keys(member).sort()).toEqual(EXPECTED_DIRECTORY_KEYS);

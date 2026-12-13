@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   ApiError,
@@ -8,10 +9,17 @@ import {
 } from '@/api/client';
 import '@/styles/adminMemberships.css';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { PageLoader } from '@/components/ui/PageLoader';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { AdminToast, type AdminToastTone } from '@/components/admin/AdminToast';
 import { StatCard } from '@/components/admin/StatCard';
+import { BookingReceiptCard } from '@/components/bookings/BookingReceiptCard';
+import { PaginationControls } from '@/components/ui/Pagination';
 import { useAuth } from '@/context/AuthContext';
+import { useFeatures } from '@/context/FeaturesContext';
 import { currentStaff } from '@/data/mockData';
+import type { BookingReceiptData } from '@/types/bookings';
+import { formatIstDate } from '@/utils/istDate';
 
 type StatusFilterId = 'ALL' | BackendSlotBookingStatus;
 
@@ -40,13 +48,94 @@ function formatTime12h(hhmm: string): string {
 }
 
 function formatDateDisplay(isoDate: string): string {
-  const dt = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  return dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formatIstDate(isoDate, { day: '2-digit', month: 'short', year: 'numeric' }, isoDate);
+}
+
+function mapAdminBookingToReceiptData(booking: ApiAdminBookingItem): BookingReceiptData {
+  const gstMode = booking.gst_mode ?? 'EXCLUSIVE';
+  const totalPayable = Number(booking.total_amount ?? 0);
+  const totalPaidNum =
+    booking.total_paid !== null && booking.total_paid !== undefined
+      ? Number(booking.total_paid)
+      : null;
+
+  const baseFee = Number(booking.pricing_breakdown?.base_fee ?? booking.base_fee ?? totalPayable);
+  const concessionDiscount = Number(
+    booking.pricing_breakdown?.concession_discount ?? booking.concession_discount ?? 0
+  );
+  const taxableSubtotal = Number(
+    booking.pricing_breakdown?.taxable_subtotal ?? booking.taxable_subtotal ?? totalPayable
+  );
+  const gstRate = Number(booking.pricing_breakdown?.gst_rate ?? booking.gst_rate ?? 18);
+  const gstAmount = Number(booking.pricing_breakdown?.gst_amount ?? booking.gst_amount ?? 0);
+  const securityDeposit = Number(
+    booking.pricing_breakdown?.security_deposit ?? booking.security_deposit ?? 0
+  );
+  const admissionFee = Number(
+    booking.pricing_breakdown?.admission_fee ?? booking.admission_fee ?? 0
+  );
+  const concessionPercent =
+    booking.pricing_breakdown?.concession_percent ??
+    (baseFee > 0 && concessionDiscount > 0
+      ? Math.round((concessionDiscount / baseFee) * 1000) / 10
+      : 0);
+
+  const isConfirmedOrSettled =
+    booking.status === 'CONFIRMED' ||
+    (totalPaidNum !== null && Number.isFinite(totalPaidNum) && totalPaidNum >= 0 && booking.status !== 'PENDING_PAYMENT');
+  const displayBreakdownTotal =
+    totalPaidNum !== null && Number.isFinite(totalPaidNum) ? totalPaidNum : totalPayable;
+
+  const inferredPaymentMode = booking.gateway_payment_id
+    ? 'ONLINE_GATEWAY'
+    : isConfirmedOrSettled
+      ? 'OFFICE_RECEIPT'
+      : null;
+
+  return {
+    bookingId: booking.id,
+    bookingReference: booking.booking_code,
+    receiptNo: booking.receipt_no ?? booking.booking_code,
+    status: booking.status,
+    venueName: booking.facility_name,
+    facilityCode: booking.facility_code,
+    courtPartition: booking.court_partition,
+    courtModeLabel: formatPartitionLabel(booking.court_partition),
+    activityMode: booking.activity_mode,
+    dateLabel: formatDateDisplay(booking.booking_date),
+    timeSlotLabel: `${formatTime12h(booking.start_time)} – ${formatTime12h(booking.end_time)}`,
+    bookingDateIso: booking.booking_date,
+    startTime: booking.start_time,
+    endTime: booking.end_time,
+    gstMode,
+    memberName: booking.member_name,
+    memberUsername: booking.member_username,
+    userCategory: booking.member_role === 'GOVT_PERSONNEL' ? 'GOVT_PERSONNEL' : 'PUBLIC',
+    paymentMode: inferredPaymentMode,
+    paidAt: isConfirmedOrSettled ? booking.created_at ?? null : null,
+    gatewayProvider: booking.gateway_provider ?? null,
+    gatewayPaymentId: booking.gateway_payment_id ?? null,
+    gatewayRefundId: booking.gateway_refund_id ?? null,
+    refundedAmount: booking.refunded_amount ?? null,
+    refundStatus: booking.refund_status ?? null,
+    refundedAt: booking.refunded_at ?? null,
+    pricingBreakdown: booking.pricing_breakdown
+      ? {
+          ...booking.pricing_breakdown,
+          final_total_paid: displayBreakdownTotal.toFixed(2),
+        }
+      : {
+          base_fee: baseFee.toFixed(2),
+          concession_discount: concessionDiscount.toFixed(2),
+          concession_percent: concessionPercent,
+          taxable_subtotal: taxableSubtotal.toFixed(2),
+          gst_rate: gstRate,
+          gst_amount: gstAmount.toFixed(2),
+          ...(securityDeposit > 0 ? { security_deposit: securityDeposit.toFixed(2) } : {}),
+          ...(admissionFee > 0 ? { admission_fee: admissionFee.toFixed(2) } : {}),
+          final_total_paid: displayBreakdownTotal.toFixed(2),
+        },
+  };
 }
 
 function formatPartitionLabel(partition: string): string {
@@ -67,7 +156,7 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-function getStatusStyle(status: BackendSlotBookingStatus) {
+function getStatusStyle(status: BackendSlotBookingStatus, bookingRefundsEnabled = true) {
   switch (status) {
     case 'CONFIRMED':
       return {
@@ -88,6 +177,13 @@ function getStatusStyle(status: BackendSlotBookingStatus) {
         dotClass: 'bg-error',
       };
     case 'REFUNDED':
+      if (!bookingRefundsEnabled) {
+        return {
+          label: 'Cancelled',
+          className: 'bg-error-container/50 text-on-error-container border border-error/20',
+          dotClass: 'bg-error',
+        };
+      }
       return {
         label: 'Refunded',
         className: 'bg-surface-container text-secondary border border-outline-variant/40',
@@ -98,12 +194,15 @@ function getStatusStyle(status: BackendSlotBookingStatus) {
 
 export default function AdminBookingsPage() {
   const { user } = useAuth();
+  const { bookingRefundsEnabled } = useFeatures();
   const [bookings, setBookings] = useState<ApiAdminBookingItem[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
   const [summary, setSummary] = useState({
     total_bookings: 0,
     confirmed_count: 0,
     pending_payment_count: 0,
     cancelled_count: 0,
+    hold_expired_count: 0,
     todays_confirmed_count: 0,
   });
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,23 +210,58 @@ export default function AdminBookingsPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilterId>('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [inspectedBooking, setInspectedBooking] = useState<ApiAdminBookingItem | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: AdminToastTone } | null>(null);
 
   const loadBookings = useCallback(async () => {
     try {
       const res = await adminApi.listBookings();
-      setSummary(res.summary);
+      setSummary({
+        ...res.summary,
+        hold_expired_count: res.summary.hold_expired_count ?? 0,
+      });
       setBookings(res.bookings);
     } catch (error) {
-      setToastMessage(
-        error instanceof ApiError ? error.message : 'Unable to fetch slot bookings.'
-      );
+      setToast({
+        message: error instanceof ApiError ? error.message : 'Unable to fetch slot bookings.',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadBookings();
   }, [loadBookings]);
+
+  useEffect(() => {
+    if (!inspectedBooking) {
+      document.body.classList.remove('kcp-receipt-drawer-open');
+      return undefined;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('kcp-receipt-drawer-open');
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setInspectedBooking(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.classList.remove('kcp-receipt-drawer-open');
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [inspectedBooking]);
+
+  const inspectedReceipt = useMemo(
+    () => (inspectedBooking ? mapAdminBookingToReceiptData(inspectedBooking) : null),
+    [inspectedBooking]
+  );
 
   const facilityFilters = useMemo(() => {
     const map = new Map<string, string>([
@@ -155,6 +289,7 @@ export default function AdminBookingsPage() {
         b.booking_code.toLowerCase().includes(q) ||
         b.member_name.toLowerCase().includes(q) ||
         b.member_username.toLowerCase().includes(q) ||
+        (b.member_email ?? '').toLowerCase().includes(q) ||
         b.facility_name.toLowerCase().includes(q)
       );
     });
@@ -176,28 +311,6 @@ export default function AdminBookingsPage() {
       <div className="relative w-full max-w-[1440px] mx-auto overflow-hidden px-4 sm:px-6 lg:px-margin-desktop py-space-lg lg:py-space-xl flex flex-col gap-space-lg lg:gap-space-xl">
         <div className="absolute -top-32 left-1/3 w-[600px] h-[350px] bg-primary/10 rounded-full blur-[120px] pointer-events-none -z-10" />
         <div className="absolute top-64 right-10 w-[400px] h-[250px] bg-secondary-container/30 rounded-full blur-[100px] pointer-events-none -z-10" />
-
-        {toastMessage && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-space-md px-5 py-3.5 rounded-2xl bg-primary-fixed text-on-primary-fixed shadow-sm border border-primary/20"
-          >
-            <div className="flex items-center gap-2.5">
-              <MaterialIcon name="info" className="text-[20px] text-primary" filled />
-              <span className="font-label-primary text-label-primary font-semibold">
-                {toastMessage}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              className="p-1 rounded-lg hover:bg-primary/10 text-on-primary-fixed transition-colors"
-              aria-label="Dismiss notification"
-            >
-              <MaterialIcon name="close" className="text-[18px]" />
-            </button>
-          </div>
-        )}
 
         {/* 1. Header */}
         <AdminPageHeader
@@ -269,7 +382,9 @@ export default function AdminBookingsPage() {
             iconTone="surface"
           >
             <span className="font-caption text-caption text-on-surface-variant">
-              {summary.cancelled_count} cancelled / refunded booking(s)
+              {bookingRefundsEnabled
+                ? `${summary.cancelled_count} cancelled / refunded • ${summary.hold_expired_count} holds expired`
+                : `${summary.cancelled_count} cancelled • ${summary.hold_expired_count} holds expired`}
             </span>
           </StatCard>
         </div>
@@ -320,7 +435,7 @@ export default function AdminBookingsPage() {
                     setSearchQuery(e.target.value);
                     setCurrentPage(1);
                   }}
-                  placeholder="Search member name, @username, or booking reference..."
+                  placeholder="Search member name, @username, email, or booking reference..."
                   className="w-full h-10 pl-10 pr-4 rounded-xl bg-surface-container-low font-label-meta text-label-meta text-on-surface placeholder:text-outline focus:outline-none focus:bg-surface-container transition-all"
                 />
               </div>
@@ -427,17 +542,35 @@ export default function AdminBookingsPage() {
                   <th scope="col" className="py-3.5 px-4 font-semibold text-right">
                     Status
                   </th>
+                  <th scope="col" className="py-3.5 px-4 font-semibold text-right">
+                    Receipt
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-container bg-surface-container-lowest">
-                {paginatedBookings.length > 0 ? (
+                {loading ? (
+                  <tr>
+                    <td colSpan={7}>
+                      <PageLoader
+                        compact
+                        kind="wave"
+                        caption="Loading facility slot bookings..."
+                      />
+                    </td>
+                  </tr>
+                ) : paginatedBookings.length > 0 ? (
                   paginatedBookings.map((booking) => {
-                    const badge = getStatusStyle(booking.status);
+                    const badge = getStatusStyle(booking.status, bookingRefundsEnabled);
                     const isGovt = booking.member_role === 'GOVT_PERSONNEL';
+                    const isPaid =
+                      booking.total_paid !== null &&
+                      booking.total_paid !== undefined &&
+                      (booking.status === 'CONFIRMED' || Number(booking.total_paid) > 0);
                     return (
                       <tr
                         key={booking.id}
-                        className="hover:bg-surface-container-low/50 transition-colors"
+                        onClick={() => setInspectedBooking(booking)}
+                        className="hover:bg-surface-container-low/65 cursor-pointer transition-colors"
                       >
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span className="font-mono text-[12.5px] font-semibold text-primary">
@@ -455,12 +588,13 @@ export default function AdminBookingsPage() {
                             >
                               {getInitials(booking.member_name)}
                             </div>
-                            <div className="flex flex-col">
+                            <div className="flex flex-col min-w-0">
                               <span className="font-label-primary text-label-primary font-semibold text-on-surface">
                                 {booking.member_name}
                               </span>
-                              <span className="font-caption text-caption text-secondary">
-                                @{booking.member_username} •{' '}
+                              <span className="font-caption text-caption text-secondary truncate max-w-[220px]">
+                                @{booking.member_username}
+                                {booking.member_email ? ` • ${booking.member_email}` : ''} •{' '}
                                 {isGovt ? 'Govt / Police' : 'Public'}
                               </span>
                             </div>
@@ -487,16 +621,87 @@ export default function AdminBookingsPage() {
                             </span>
                           </div>
                         </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-label-meta text-label-meta font-semibold text-on-surface">
-                          ₹{Number(booking.total_amount).toLocaleString('en-IN')}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="flex flex-col items-end">
+                            <span className="font-label-meta text-label-meta font-semibold text-on-surface tabular-nums">
+                              ₹
+                              {Number(
+                                isPaid ? booking.total_paid : booking.total_amount
+                              ).toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                            <span className="font-caption text-[11px] text-secondary">
+                              {isPaid ? 'Total Paid' : 'Total Payable'}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-caption text-caption font-semibold ${badge.className}`}
+                          <div className="inline-flex flex-col items-end gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-caption text-caption font-semibold ${badge.className}`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`} />
+                              {booking.is_hold_expired ? 'Hold Expired' : badge.label}
+                            </span>
+                            {(booking.gateway_payment_id ||
+                              (bookingRefundsEnabled &&
+                                (booking.gateway_refund_id ||
+                                  (booking.refund_status && booking.refund_status !== 'NONE')))) && (
+                              <span className="inline-flex flex-wrap justify-end items-center gap-1.5 text-[10.5px] font-mono text-slate-600">
+                                {booking.gateway_payment_id && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80">
+                                    {booking.gateway_payment_id}
+                                  </span>
+                                )}
+                                {bookingRefundsEnabled && booking.gateway_refund_id && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80">
+                                    {booking.gateway_refund_id}
+                                  </span>
+                                )}
+                                {bookingRefundsEnabled &&
+                                  booking.refund_status &&
+                                  booking.refund_status !== 'NONE' && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded font-sans font-semibold border ${
+                                      booking.refund_status === 'REFUND_PROCESSED' ||
+                                      booking.refund_status === 'PROCESSED'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : booking.refund_status === 'REFUND_FAILED' ||
+                                            booking.refund_status === 'FAILED'
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                    }`}
+                                  >
+                                    {booking.refund_status === 'REFUND_PROCESSED' ||
+                                    booking.refund_status === 'PROCESSED'
+                                      ? 'Refund Processed'
+                                      : booking.refund_status === 'REFUND_FAILED' ||
+                                          booking.refund_status === 'FAILED'
+                                        ? 'Refund Failed'
+                                        : 'Refund Initiated'}
+                                    {booking.refunded_amount
+                                      ? ` (₹${Number(booking.refunded_amount).toFixed(2)})`
+                                      : ''}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td
+                          className="py-3.5 px-4 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setInspectedBooking(booking)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary-fixed/80 hover:bg-primary-fixed text-primary font-caption text-caption font-semibold border border-primary/20 transition-colors"
                           >
-                            <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`} />
-                            {badge.label}
-                          </span>
+                            <MaterialIcon name="receipt_long" className="text-[15px]" />
+                            <span>View Receipt</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -504,7 +709,7 @@ export default function AdminBookingsPage() {
                 ) : (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="py-12 px-4 text-center font-label-primary text-label-primary text-on-surface-variant"
                     >
                       No bookings found for the selected filter criteria.
@@ -516,48 +721,92 @@ export default function AdminBookingsPage() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="pt-space-sm flex flex-col sm:flex-row items-center justify-between gap-space-sm border-t border-surface-container font-label-meta text-label-meta text-secondary">
-            <span>
-              Showing{' '}
-              {filteredBookings.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–
-              {Math.min(safePage * PAGE_SIZE, filteredBookings.length)} of{' '}
-              {filteredBookings.length} matching bookings
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-lg bg-surface-container-low text-on-surface font-label-meta text-label-meta font-semibold hover:bg-surface-container disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                Previous
-              </button>
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
-                <button
-                  key={pageNum}
-                  type="button"
-                  onClick={() => setCurrentPage(pageNum)}
-                  className={
-                    pageNum === safePage
-                      ? 'w-8 h-8 rounded-lg bg-primary text-on-primary font-label-meta text-label-meta font-bold shadow-xs'
-                      : 'w-8 h-8 rounded-lg bg-surface-container-low text-on-surface-variant hover:bg-surface-container font-label-meta text-label-meta font-medium transition-colors'
-                  }
-                >
-                  {pageNum}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-lg bg-surface-container-low text-on-surface font-label-meta text-label-meta font-semibold hover:bg-surface-container disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          <PaginationControls
+            currentPage={safePage}
+            totalPages={totalPages}
+            totalItems={filteredBookings.length}
+            pageSize={PAGE_SIZE}
+            itemLabel="matching bookings"
+            onPageChange={setCurrentPage}
+          />
         </section>
       </div>
+
+      {inspectedBooking &&
+        inspectedReceipt &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-booking-receipt-modal-title"
+            className="kcp-receipt-portal fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-5"
+          >
+            <div
+              aria-hidden="true"
+              onClick={() => setInspectedBooking(null)}
+              className="print:hidden fixed inset-0 bg-slate-950/55 backdrop-blur-[3px]"
+            />
+
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="kcp-receipt-drawer-panel relative z-[101] w-full max-w-[740px] max-h-[100dvh] sm:max-h-[92dvh] bg-white sm:rounded-[28px] border border-slate-200/90 shadow-2xl flex flex-col overflow-hidden"
+            >
+              <header className="print:hidden shrink-0 h-16 px-5 sm:px-6 bg-white border-b border-slate-200/85 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-primary-fixed text-primary flex items-center justify-center shrink-0">
+                    <MaterialIcon name="receipt_long" className="text-[18px]" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="admin-booking-receipt-modal-title"
+                      className="font-display text-[16px] font-bold text-[#0F172A] truncate"
+                    >
+                      Booking Receipt &amp; GST Breakdown
+                    </h2>
+                    <p className="font-mono text-[11.5px] text-secondary truncate">
+                      {inspectedBooking.booking_code}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="h-9 px-3.5 rounded-xl bg-primary text-on-primary hover:bg-primary-container font-caption text-caption font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <MaterialIcon name="print" className="text-[16px]" />
+                    <span>Print Receipt</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedBooking(null)}
+                    className="w-9 h-9 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface flex items-center justify-center transition-colors"
+                    aria-label="Close booking receipt"
+                  >
+                    <MaterialIcon name="close" className="text-[18px]" />
+                  </button>
+                </div>
+              </header>
+
+              <div className="kcp-receipt-drawer-body flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50/70">
+                <BookingReceiptCard
+                  receipt={inspectedReceipt}
+                  compact
+                  onActionToast={(msg) => setToast({ message: msg, tone: 'success' })}
+                  onPrint={() => window.print()}
+                />
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      <AdminToast
+        message={toast?.message ?? null}
+        tone={toast?.tone}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 }

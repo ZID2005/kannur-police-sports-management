@@ -29,6 +29,15 @@ enum UserRole {
   @@map("user_role")
 }
 
+enum GovtVerificationStatus {
+  NONE
+  PENDING
+  APPROVED
+  DECLINED
+
+  @@map("govt_verification_status")
+}
+
 enum AccountStatus {
   ACTIVE
   SUSPENDED
@@ -63,10 +72,23 @@ enum UserCategory {
 
 enum BookingType {
   MONTHLY_PASS
+  SIX_MONTH_PASS
   FULL_COURT
   HALF_COURT
+  ATHLETIC_MEET
+  TOURNAMENT_HIRE
+  ADMISSION_FEE
 
   @@map("booking_type")
+}
+
+enum BookingActivityMode {
+  REGULAR
+  ATHLETIC_MEET
+  TRACK_CHECKIN
+  TOURNAMENT_HIRE
+
+  @@map("booking_activity_mode")
 }
 
 enum SessionWindow {
@@ -128,20 +150,51 @@ enum PaymentStatus {
   @@map("payment_status")
 }
 
+enum ManagedSlotStatus {
+  OPEN
+  BLOCKED_MAINTENANCE
+  RESERVED_DEPARTMENT
+
+  @@map("managed_slot_status")
+}
+
+enum GstMode {
+  EXCLUSIVE
+  INCLUSIVE
+
+  @@map("gst_mode")
+}
+
+enum BookingLockMode {
+  EXCLUSIVE
+  SHARED_CAPACITY
+
+  @@map("booking_lock_mode")
+}
+
 // ----------------------------------------------------------------------------
 // MODELS
 // ----------------------------------------------------------------------------
 
 model User {
   id                         String        @id @default(uuid()) @db.Uuid
+  admin_receipt_no           String        @unique @default(dbgenerated("lpad(nextval('user_admin_receipt_seq')::text, 6, '0')")) @db.VarChar(16)
   username                   String        @unique @db.VarChar(64)
   password_hash              String        @db.VarChar(255)
   full_name                  String        @db.VarChar(150)
   email                      String?       @unique @db.VarChar(150)
-  role                       UserRole      @default(PUBLIC)
-  account_status             AccountStatus @default(ACTIVE)
-  ban_reason                 String?       @db.Text
+  role                       UserRole               @default(PUBLIC)
+  account_status             AccountStatus          @default(ACTIVE)
+  govtVerificationStatus     GovtVerificationStatus @default(NONE) @map("govt_verification_status")
+  penNumber                  String?                @map("pen_number") @db.VarChar(16)
+  govtDepartment             String?                @map("govt_department") @db.VarChar(200)
+  govtSubmittedAt            DateTime?              @map("govt_submitted_at") @db.Timestamptz(6)
+  govtReviewedAt             DateTime?              @map("govt_reviewed_at") @db.Timestamptz(6)
+  govtReviewedById           String?                @map("govt_reviewed_by_id") @db.Uuid
+  govtReviewNote             String?                @map("govt_review_note") @db.Text
+  ban_reason                 String?                @db.Text
   profile_photo_url          String?       @db.Text
+  photo_data_url             String?       @db.Text
   gender                     Gender?
   date_of_birth              String?       @db.VarChar(32)
   parent_name                String?       @db.VarChar(150)
@@ -155,41 +208,105 @@ model User {
   is_registered_sportsperson Boolean       @default(false)
   sport_discipline           String?       @db.VarChar(120)
   association_details        String?       @db.VarChar(200)
+  badminton_admission_paid   Boolean       @default(false)
+  token_version              Int           @default(0)
+  must_change_password       Boolean       @default(false)
+  notificationsReadAt        DateTime?     @map("notifications_read_at") @db.Timestamptz(6)
   created_at                 DateTime      @default(now()) @db.Timestamptz(6)
   updated_at                 DateTime      @updatedAt @db.Timestamptz(6)
 
   // Relations
-  memberships          Membership[]     @relation("UserMemberships")
-  reviewed_memberships Membership[]     @relation("OfficerReviewedMemberships")
-  slot_bookings        SlotBooking[]    @relation("UserSlotBookings")
-  authority_blocks     AuthorityBlock[] @relation("OfficerAuthorityBlocks")
-  payments             Payment[]        @relation("UserPayments")
-  recorded_payments    Payment[]        @relation("OfficerRecordedPayments")
-  audit_logs           AuditLog[]       @relation("OfficerAuditLogs")
+  govtReviewedBy        User?                @relation("OfficerReviewedGovtUsers", fields: [govtReviewedById], references: [id], onDelete: SetNull)
+  reviewedGovtUsers     User[]               @relation("OfficerReviewedGovtUsers")
+  memberships           Membership[]         @relation("UserMemberships")
+  reviewed_memberships  Membership[]         @relation("OfficerReviewedMemberships")
+  slot_bookings         SlotBooking[]        @relation("UserSlotBookings")
+  authority_blocks      AuthorityBlock[]     @relation("OfficerAuthorityBlocks")
+  payments              Payment[]            @relation("UserPayments")
+  recorded_payments     Payment[]            @relation("OfficerRecordedPayments")
+  audit_logs            AuditLog[]           @relation("OfficerAuditLogs")
+  password_reset_tokens PasswordResetToken[]
 
+  @@index([admin_receipt_no], name: "idx_users_admin_receipt_no")
   @@index([username], name: "idx_users_username")
+  @@index([email], name: "idx_users_email")
   @@index([role, account_status], name: "idx_users_role_status")
+  @@index([govtVerificationStatus, govtSubmittedAt], name: "idx_users_govt_verification_status")
   @@map("users")
 }
 
 model Facility {
-  id                  String       @id @default(uuid()) @db.Uuid
-  code                FacilityCode @unique
-  name                String       @db.VarChar(150)
-  operating_start     DateTime     @db.Time(0)
-  operating_end       DateTime     @db.Time(0)
-  slot_duration_mins  Int          @default(60)
+  id                  String          @id @default(uuid()) @db.Uuid
+  code                FacilityCode    @unique
+  name                String          @db.VarChar(150)
+  operating_start     DateTime        @db.Time(0)
+  operating_end       DateTime        @db.Time(0)
+  slot_duration_mins  Int             @default(60)
   daily_user_hour_cap Int
   monthly_member_cap  Int?
-  is_partitionable    Boolean      @default(false)
+  is_partitionable    Boolean         @default(false)
+  gst_mode            GstMode         @default(EXCLUSIVE)
+  booking_lock_mode   BookingLockMode @default(EXCLUSIVE)
+  slot_capacity       Int             @default(1)
 
   // Relations
   tariffs          Tariff[]
+  facility_slots   FacilitySlot[]
+  weekly_blocks    FacilityWeeklyBlock[]
   memberships      Membership[]
   slot_bookings    SlotBooking[]
   authority_blocks AuthorityBlock[]
 
   @@map("facilities")
+}
+
+model FacilitySlot {
+  id                                 String            @id @default(uuid()) @db.Uuid
+  facility_id                        String            @db.Uuid
+  slot_date                          String?           @db.VarChar(16)
+  start_time                         DateTime          @db.Time(0)
+  end_time                           DateTime          @db.Time(0)
+  max_capacity                       Int               @default(1)
+  status                             ManagedSlotStatus @default(OPEN)
+  block_reason                       String?           @db.Text
+  court_partition                    CourtPartition    @default(FULL)
+  restricted_to_role                 UserRole?
+  min_batch_members                  Int?
+  pricing_tier_label                 String?           @db.VarChar(64)
+  public_rate_override               Decimal?          @db.Decimal(10, 2)
+  govt_rate_override                 Decimal?          @db.Decimal(10, 2)
+  half_court_public_override         Decimal?          @db.Decimal(10, 2)
+  half_court_govt_override           Decimal?          @db.Decimal(10, 2)
+  weekend_public_rate_override       Decimal?          @db.Decimal(10, 2)
+  weekend_govt_rate_override         Decimal?          @db.Decimal(10, 2)
+  weekend_half_court_public_override Decimal?          @db.Decimal(10, 2)
+  weekend_half_court_govt_override   Decimal?          @db.Decimal(10, 2)
+  created_at                         DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at                         DateTime          @updatedAt @db.Timestamptz(6)
+
+  // Relations
+  facility Facility @relation(fields: [facility_id], references: [id], onDelete: Cascade)
+
+  @@index([facility_id, start_time], name: "idx_facility_slots_facility_start")
+  @@map("facility_slots")
+}
+
+model FacilityWeeklyBlock {
+  id           String   @id @default(uuid()) @db.Uuid
+  facility_id  String   @db.Uuid
+  day_of_week  Int
+  start_time   DateTime @db.Time(0)
+  end_time     DateTime @db.Time(0)
+  public_label String   @db.VarChar(255)
+  is_active    Boolean  @default(true)
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime @updatedAt @db.Timestamptz(6)
+
+  // Relations
+  facility Facility @relation(fields: [facility_id], references: [id], onDelete: Cascade)
+
+  @@index([facility_id, day_of_week, is_active], name: "idx_facility_weekly_blocks_lookup")
+  @@map("facility_weekly_blocks")
 }
 
 model Tariff {
@@ -224,9 +341,18 @@ model Membership {
   sport_discipline           String?          @db.VarChar(120)
   association_details        String?          @db.VarChar(200)
   declaration_accepted       Boolean          @default(false)
+  is_police_waiver           Boolean          @default(false)
   status                     MembershipStatus @default(PENDING_APPROVAL)
+  base_fee                   Decimal?         @db.Decimal(10, 2)
+  concession_discount        Decimal?         @db.Decimal(10, 2)
+  taxable_subtotal           Decimal?         @db.Decimal(10, 2)
+  gst_rate                   Decimal?         @db.Decimal(5, 2)
+  gst_mode                   GstMode          @default(EXCLUSIVE)
+  gst_amount                 Decimal?         @db.Decimal(10, 2)
+  total_paid                 Decimal?         @db.Decimal(10, 2)
   reviewed_by_officer_id     String?          @db.Uuid
   officer_remarks            String?          @db.Text
+  id_card_saved_at           DateTime?        @db.Timestamptz(6)
   created_at                 DateTime         @default(now()) @db.Timestamptz(6)
 
   // Relations
@@ -247,9 +373,21 @@ model SlotBooking {
   booking_date    DateTime          @db.Date
   start_time      DateTime          @db.Time(0)
   end_time        DateTime          @db.Time(0)
-  court_partition CourtPartition    @default(FULL)
-  total_amount    Decimal           @db.Decimal(10, 2)
-  status          SlotBookingStatus @default(PENDING_PAYMENT)
+  court_partition     CourtPartition      @default(FULL)
+  activity_mode       BookingActivityMode @default(REGULAR)
+  pricing_tier_label  String?             @db.VarChar(128)
+  base_fee            Decimal?            @db.Decimal(10, 2)
+  concession_discount Decimal?            @db.Decimal(10, 2)
+  taxable_subtotal    Decimal?            @db.Decimal(10, 2)
+  gst_rate            Decimal?            @db.Decimal(5, 2)
+  gst_mode            GstMode             @default(EXCLUSIVE)
+  gst_amount          Decimal?            @db.Decimal(10, 2)
+  security_deposit    Decimal?            @db.Decimal(10, 2)
+  admission_fee       Decimal?            @db.Decimal(10, 2)
+  total_amount        Decimal             @db.Decimal(10, 2)
+  total_paid          Decimal?            @db.Decimal(10, 2)
+  status              SlotBookingStatus   @default(PENDING_PAYMENT)
+  holdExpiresAt       DateTime?           @map("hold_expires_at") @db.Timestamptz(6)
   created_at      DateTime          @default(now()) @db.Timestamptz(6)
 
   // Relations
@@ -258,6 +396,7 @@ model SlotBooking {
 
   @@index([facility_id, booking_date, status], name: "idx_slot_bookings_facility_date_status")
   @@index([user_id, booking_date], name: "idx_slot_bookings_user_date")
+  @@index([status, holdExpiresAt], name: "idx_slot_bookings_status_hold_expires_at")
   @@map("slot_bookings")
 }
 
@@ -282,16 +421,36 @@ model AuthorityBlock {
 }
 
 model Payment {
-  id                     String               @id @default(uuid()) @db.Uuid
-  receipt_no             String               @unique @db.VarChar(48)
-  reference_type         PaymentReferenceType
-  reference_id           String               @db.Uuid
-  user_id                String               @db.Uuid
-  payment_mode           PaymentMode
+  id                      String               @id @default(uuid()) @db.Uuid
+  receipt_no              String               @unique @db.VarChar(48)
+  member_admin_receipt_no String?              @db.VarChar(16)
+  reference_type          PaymentReferenceType
+  reference_id            String               @db.Uuid
+  user_id                 String               @db.Uuid
+  payment_mode            PaymentMode
+  payment_channel         String?              @db.VarChar(32)
+  external_reference_no   String?              @db.VarChar(128)
+  notes                   String?              @db.Text
+  base_fee               Decimal?             @db.Decimal(10, 2)
+  concession_discount    Decimal?             @db.Decimal(10, 2)
+  taxable_subtotal       Decimal?             @db.Decimal(10, 2)
+  gst_rate               Decimal?             @db.Decimal(5, 2)
+  gst_mode               GstMode              @default(EXCLUSIVE)
   base_amount            Decimal              @db.Decimal(10, 2)
   gst_amount             Decimal              @db.Decimal(10, 2)
+  security_deposit       Decimal?             @db.Decimal(10, 2)
+  admission_fee          Decimal?             @db.Decimal(10, 2)
   total_amount           Decimal              @db.Decimal(10, 2)
+  total_paid             Decimal?             @db.Decimal(10, 2)
   status                 PaymentStatus        @default(PENDING_RECONCILIATION)
+  gatewayProvider        String?              @map("gateway_provider") @db.VarChar(32)
+  gatewayOrderId         String?              @unique @map("gateway_order_id") @db.VarChar(128)
+  gatewayPaymentId       String?              @unique @map("gateway_payment_id") @db.VarChar(128)
+  gatewaySignature       String?              @map("gateway_signature") @db.VarChar(256)
+  gatewayRefundId        String?              @map("gateway_refund_id") @db.VarChar(128)
+  refundedAmount         Decimal?             @map("refunded_amount") @db.Decimal(10, 2)
+  refundStatus           String?              @default("NONE") @map("refund_status") @db.VarChar(24)
+  refundedAt             DateTime?            @map("refunded_at") @db.Timestamptz(6)
   recorded_by_officer_id String?              @db.Uuid
   created_at             DateTime             @default(now()) @db.Timestamptz(6)
 
@@ -320,4 +479,30 @@ model AuditLog {
   @@index([officer_id, created_at], name: "idx_audit_logs_officer_created")
   @@index([action_category, created_at], name: "idx_audit_logs_category_created")
   @@map("audit_logs")
+}
+
+model PasswordResetToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  user_id    String    @db.Uuid
+  token_hash String    @unique @db.VarChar(128)
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+
+  // Relations
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, used_at], name: "idx_password_reset_tokens_user_used")
+  @@index([expires_at], name: "idx_password_reset_tokens_expires")
+  @@map("password_reset_tokens")
+}
+
+model PaymentWebhookEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventId     String   @unique @map("event_id") @db.VarChar(128)
+  provider    String   @db.VarChar(32)
+  eventType   String   @map("event_type") @db.VarChar(64)
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@map("payment_webhook_events")
 }

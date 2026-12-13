@@ -1,6 +1,8 @@
 import { Fragment } from 'react';
 import type { PaymentTransactionRow } from '@/types/adminOps';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
+import { RefundStatusBadge } from '@/components/payments/RefundStatusBadge';
+import { useFeatures } from '@/context/FeaturesContext';
 
 interface PaymentTransactionRowItemProps {
   row: PaymentTransactionRow;
@@ -67,7 +69,10 @@ export function PaymentTransactionRowItem({
   onToggleExpand,
   delayMs = 0,
 }: PaymentTransactionRowItemProps) {
+  const { bookingRefundsEnabled } = useFeatures();
   const isGovt = row.userCategory === 'GOVT_PERSONNEL';
+  const effectiveStatusLabel =
+    !bookingRefundsEnabled && row.status === 'REFUNDED' ? 'Reversed' : row.statusLabel;
   const hasConcession = row.concessionDiscount > 0;
   const isOffice = row.paymentMode === 'OFFICE_RECEIPT';
   const conciseFacility = getConciseFacilityName(row.facilityCode, row.facilityName);
@@ -96,13 +101,44 @@ export function PaymentTransactionRowItem({
                 }`}
               >
                 <MaterialIcon
-                  name={isOffice ? 'receipt_long' : 'credit_card'}
+                  name={
+                    row.paymentChannel === 'UPI_ONSITE'
+                      ? 'qr_code_2'
+                      : row.paymentChannel === 'CASH'
+                        ? 'payments'
+                        : isOffice
+                          ? 'receipt_long'
+                          : 'credit_card'
+                  }
                   className="text-[12px]"
                 />
-                {isOffice ? 'Office' : 'Online'}
+                {row.paymentChannel === 'UPI_ONSITE'
+                  ? 'Dept UPI'
+                  : row.paymentChannel === 'CASH'
+                    ? 'Cash'
+                    : isOffice
+                      ? 'Office'
+                      : 'Online'}
               </span>
             </div>
-            <span className="font-mono text-[11.5px] text-slate-400">{row.bookingOrPassRef}</span>
+            <div className="flex items-center gap-1.5">
+              {row.bookingOrPassRef && row.bookingOrPassRef !== row.receiptId ? (
+                <span className="font-mono text-[11.5px] text-slate-400">{row.bookingOrPassRef}</span>
+              ) : (
+                <span className="text-[11px] font-medium text-slate-400">
+                  Unified Booking &amp; Receipt
+                </span>
+              )}
+              {row.memberAdminReceiptNo && (
+                <span
+                  title="Locked Member Receipt No. (Admin-only)"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200/80 font-mono text-[10.5px] font-semibold text-slate-600"
+                >
+                  <MaterialIcon name="lock" className="text-[10px] text-slate-400" />
+                  #{row.memberAdminReceiptNo}
+                </span>
+              )}
+            </div>
           </div>
         </td>
 
@@ -180,18 +216,37 @@ export function PaymentTransactionRowItem({
               className={`font-display text-[15px] font-extrabold tracking-tight ${
                 row.status === 'REFUNDED' || row.status === 'FAILED'
                   ? 'text-rose-600'
-                  : 'text-[#0F172A]'
+                  : row.status === 'PENDING_RECONCILIATION'
+                    ? 'text-amber-700'
+                    : 'text-[#0F172A]'
               }`}
             >
               {row.totalPaidFormatted}
             </span>
-            <span className="text-[11px] text-slate-400 font-medium">Incl. {row.gstRate}% GST</span>
+            {row.status === 'FAILED' || row.status === 'PENDING_RECONCILIATION' ? (
+              <span className="text-[11px] text-slate-400 font-medium">
+                Quoted {row.quotedTotalFormatted}
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400 font-medium">
+                Incl. {row.gstRate}% GST
+              </span>
+            )}
           </div>
         </td>
 
         {/* Payment Status */}
         <td className="py-4 px-5 align-middle text-center whitespace-nowrap">
-          {getStatusPill(row.status, row.statusLabel)}
+          <div className="inline-flex flex-col items-center gap-1">
+            {getStatusPill(row.status, effectiveStatusLabel)}
+            {bookingRefundsEnabled && (
+              <RefundStatusBadge
+                status={row.refundStatus}
+                refundedAmount={row.refundedAmount}
+                compact
+              />
+            )}
+          </div>
         </td>
 
         {/* Date / Time + Expand Chevron */}
@@ -234,8 +289,42 @@ export function PaymentTransactionRowItem({
                   <span className="text-slate-300">·</span>
                   <span className="text-[12px] text-slate-500">{row.facilityName}</span>
                 </div>
-                <div className="flex items-center gap-2 text-[11.5px] text-slate-500">
+                <div className="flex items-center gap-2 text-[11.5px] text-slate-500 flex-wrap">
                   <span>Channel: <strong className="text-slate-700">{row.paymentModeLabel}</strong></span>
+                  {row.memberAdminReceiptNo && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono text-slate-700 font-semibold">
+                        <MaterialIcon name="lock" className="text-[12px] text-slate-400" />
+                        Member Receipt #{row.memberAdminReceiptNo}
+                      </span>
+                    </>
+                  )}
+                  {row.gatewayPaymentId && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span>
+                        Pay ID: <strong className="font-mono text-slate-700">{row.gatewayPaymentId}</strong>
+                      </span>
+                    </>
+                  )}
+                  {bookingRefundsEnabled && row.gatewayRefundId && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span>
+                        Refund ID: <strong className="font-mono text-slate-700">{row.gatewayRefundId}</strong>
+                      </span>
+                    </>
+                  )}
+                  {row.externalReferenceNo &&
+                    row.externalReferenceNo !== row.gatewayPaymentId && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span>
+                          Ref: <strong className="font-mono text-slate-700">{row.externalReferenceNo}</strong>
+                        </span>
+                      </>
+                    )}
                   {row.recordedByOfficerName && (
                     <>
                       <span className="text-slate-300">·</span>

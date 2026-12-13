@@ -1,80 +1,50 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useContext, useEffect, type ReactNode } from 'react';
 import type { Language } from '@/types';
 
-const STORAGE_KEY = 'kcp_portal_language';
+const LEGACY_STORAGE_KEY = 'kcp_portal_language';
 
-interface LanguageContextValue {
+export interface LanguageContextValue {
   lang: Language;
-  isMalayalam: boolean;
-  setLang: (lang: Language) => void;
-  toggleLang: () => void;
-  /** Concise bilingual helper: returns `ml` when Malayalam is active, otherwise `en`. */
-  t: (en: string, ml: string) => string;
+  /** Lightweight English-only copy helper. */
+  t: (en: string) => string;
 }
 
-const LanguageContext = createContext<LanguageContextValue | undefined>(undefined);
+const IDENTITY_T = (en: string): string => en;
 
-function getInitialLanguage(): Language {
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved === 'ML' || saved === 'EN') return saved;
-  } catch {
-    // Ignore storage access errors
+const ENGLISH_CONTEXT_VALUE: LanguageContextValue = {
+  lang: 'EN',
+  t: IDENTITY_T,
+};
+
+const LanguageContext = createContext<LanguageContextValue>(ENGLISH_CONTEXT_VALUE);
+
+function enforceEnglishEnvironment(): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = 'en';
   }
-  return 'EN';
-}
-
-export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Language>(getInitialLanguage);
-
-  const setLang = useCallback((next: Language) => {
-    setLangState(next);
+  if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     } catch {
       // Ignore storage access errors
     }
+  }
+}
+
+enforceEnglishEnvironment();
+
+export function LanguageProvider({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    enforceEnglishEnvironment();
   }, []);
 
-  const toggleLang = useCallback(() => {
-    setLang(lang === 'EN' ? 'ML' : 'EN');
-  }, [lang, setLang]);
-
-  useEffect(() => {
-    document.documentElement.lang = lang === 'ML' ? 'ml' : 'en';
-  }, [lang]);
-
-  const t = useCallback(
-    (en: string, ml: string) => (lang === 'ML' ? ml : en),
-    [lang],
+  return (
+    <LanguageContext.Provider value={ENGLISH_CONTEXT_VALUE}>
+      {children}
+    </LanguageContext.Provider>
   );
-
-  const value = useMemo<LanguageContextValue>(
-    () => ({
-      lang,
-      isMalayalam: lang === 'ML',
-      setLang,
-      toggleLang,
-      t,
-    }),
-    [lang, setLang, toggleLang, t],
-  );
-
-  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }
 
 export function useLanguage(): LanguageContextValue {
-  const ctx = useContext(LanguageContext);
-  if (!ctx) {
-    throw new Error('useLanguage must be used within a LanguageProvider.');
-  }
-  return ctx;
+  return useContext(LanguageContext);
 }

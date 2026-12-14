@@ -12,15 +12,13 @@ export function GuestAccessCard({ animationDelayMs = 320 }: GuestAccessCardProps
   return (
     <div
       style={{ animationDelay: `${animationDelayMs}ms` }}
-      className="animate-fade-rise col-span-2 md:col-span-1 md:col-start-3 md:row-start-2 relative overflow-hidden rounded-[28px] md:rounded-[32px] p-5 md:p-6 flex flex-col justify-between border border-white/90 shadow-[0_18px_42px_-16px_rgba(31,111,255,0.16)]"
+      className="animate-fade-rise col-span-1 sm:col-span-2 lg:col-span-1 lg:col-start-3 lg:row-start-2 relative overflow-hidden rounded-[28px] md:rounded-[32px] min-h-[240px] lg:min-h-0 p-5 xl:p-6 flex flex-col justify-between border border-white/90 shadow-[0_18px_42px_-16px_rgba(31,111,255,0.16)]"
     >
       <div
-        className="absolute inset-0 -z-10"
+        className="absolute inset-0 -z-10 backdrop-blur-md md:backdrop-blur-2xl"
         style={{
           background:
             'linear-gradient(145deg, rgba(255,255,255,0.88) 0%, rgba(235,244,255,0.84) 100%)',
-          backdropFilter: 'blur(40px)',
-          WebkitBackdropFilter: 'blur(40px)',
         }}
       />
       <div
@@ -31,10 +29,10 @@ export function GuestAccessCard({ animationDelayMs = 320 }: GuestAccessCardProps
       <div>
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1F6FFF]/10 text-[#0053CD] text-[11px] font-bold uppercase tracking-[0.04em]">
-            <ShieldCheck className="w-3.5 h-3.5" />
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             {t('Citizen & Govt / Police')}
           </span>
-          <span className="w-8 h-8 rounded-full bg-white/85 border border-white flex items-center justify-center text-[#1F6FFF] shadow-sm">
+          <span className="w-8 h-8 rounded-full bg-white/85 border border-white flex items-center justify-center text-[#1F6FFF] shadow-sm shrink-0">
             <ReceiptText className="w-4 h-4" />
           </span>
         </div>
@@ -47,7 +45,7 @@ export function GuestAccessCard({ animationDelayMs = 320 }: GuestAccessCardProps
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 mt-4 md:mt-0">
+      <div className="grid grid-cols-2 md:grid-cols-1 xl:grid-cols-2 gap-2.5 mt-4 lg:mt-3">
         <Link
           to="/login"
           className="h-11 rounded-[15px] bg-[#1F6FFF] hover:bg-[#155EE6] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-[0_8px_18px_rgba(31,111,255,0.28)] transition-all duration-200 hover:-translate-y-[1px]"

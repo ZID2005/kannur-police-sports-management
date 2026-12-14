@@ -75,6 +75,7 @@ export function MembershipReviewStep({
 
   const genderMeta = membershipGenderOptions.find((g) => g.value === formData.gender);
   const sessionMeta = membershipSessionOptions.find((s) => s.id === formData.sessionWindow);
+  const isPendingWaiverReview = Boolean(formData.isPoliceWaiver && !isGovt);
 
   const formattedPresentAddress = [
     formData.presentAddress.trim(),
@@ -102,8 +103,8 @@ export function MembershipReviewStep({
       {/* Card 1: Member Demographics & Personal Details */}
       <article className="rounded-[24px] bg-white/90 backdrop-blur-2xl border border-slate-200/85 p-5 sm:p-6 shadow-[0_14px_36px_-18px_rgba(15,23,42,0.1)]">
         <div className="flex items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center shrink-0">
               <User className="w-4 h-4" />
             </span>
             <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
@@ -113,9 +114,9 @@ export function MembershipReviewStep({
           <button
             type="button"
             onClick={() => onJumpToStep(1)}
-            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
+            className="inline-flex items-center gap-1 min-h-[40px] px-2 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC] shrink-0 whitespace-nowrap"
           >
-            <Edit3 className="w-3.5 h-3.5" />
+            <Edit3 className="w-3.5 h-3.5 shrink-0" />
             <span>{t('Edit')}</span>
           </button>
         </div>
@@ -174,8 +175,8 @@ export function MembershipReviewStep({
       {/* Card 2: Address & Track Profile */}
       <article className="rounded-[24px] bg-white/90 backdrop-blur-2xl border border-slate-200/85 p-5 sm:p-6 shadow-[0_14px_36px_-18px_rgba(15,23,42,0.1)]">
         <div className="flex items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center shrink-0">
               <MapPin className="w-4 h-4" />
             </span>
             <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
@@ -185,9 +186,9 @@ export function MembershipReviewStep({
           <button
             type="button"
             onClick={() => onJumpToStep(1)}
-            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
+            className="inline-flex items-center gap-1 min-h-[40px] px-2 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC] shrink-0 whitespace-nowrap"
           >
-            <Edit3 className="w-3.5 h-3.5" />
+            <Edit3 className="w-3.5 h-3.5 shrink-0" />
             <span>{t('Edit')}</span>
           </button>
         </div>
@@ -263,11 +264,11 @@ export function MembershipReviewStep({
       {/* Card 3: Chosen Plan & Official GST Breakdown */}
       <article className="rounded-[24px] bg-white/95 backdrop-blur-2xl border border-slate-200/85 p-5 sm:p-6 shadow-[0_14px_36px_-18px_rgba(15,23,42,0.1)] flex flex-col gap-4">
         <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center shrink-0">
               <CalendarDays className="w-4 h-4" />
             </span>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-[17px] font-bold text-[#0F172A]">
                 {t('Selected Plan & GST Fee Summary')}
               </h2>
@@ -277,9 +278,9 @@ export function MembershipReviewStep({
           <button
             type="button"
             onClick={() => onJumpToStep(2)}
-            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC]"
+            className="inline-flex items-center gap-1 min-h-[40px] px-2 text-[13px] font-semibold text-[#165DF5] hover:text-[#0F50DC] shrink-0 whitespace-nowrap"
           >
-            <Edit3 className="w-3.5 h-3.5" />
+            <Edit3 className="w-3.5 h-3.5 shrink-0" />
             <span>{t('Change Plan')}</span>
           </button>
         </div>
@@ -310,54 +311,56 @@ export function MembershipReviewStep({
         </div>
 
         <div className="rounded-[16px] bg-slate-50/90 border border-slate-200/75 p-4 flex flex-col gap-2 text-[13.5px]">
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>{t('Base Fee')}</span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.baseFee)}
             </span>
           </div>
 
-          {(pricing.concessionDiscount > 0 || isGovt || formData.isPoliceWaiver) && (
-            <div className="flex items-center justify-between text-emerald-700">
+          {(pricing.concessionDiscount > 0 || Boolean(formData.isPoliceWaiver)) && (
+            <div className="flex items-center justify-between gap-3 text-emerald-700">
               <span className="font-medium">
                 {formData.isPoliceWaiver
                   ? t('Serving / Retired Police Fee Waiver')
                   : t('Govt / Police Concession')}{' '}
                 ({pricing.concessionPercent}%)
               </span>
-              <span className="font-semibold tabular-nums">
-                −{formatInr(pricing.concessionDiscount)}
+              <span className="font-semibold tabular-nums shrink-0 whitespace-nowrap">
+                {pricing.concessionDiscount > 0
+                  ? `−${formatInr(pricing.concessionDiscount)}`
+                  : t('Waived')}
               </span>
             </div>
           )}
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {pricing.gstMode === 'INCLUSIVE'
                 ? t('Taxable Value')
                 : t('Taxable Subtotal')}
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.taxableSubtotal)}
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {pricing.gstMode === 'INCLUSIVE'
                 ? `Incl. ${pricing.gstPercent}% GST`
                 : `+ ${pricing.gstPercent}% GST`}
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.gstAmount)}
             </span>
           </div>
 
-          <div className="mt-1 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between">
+          <div className="mt-1 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-3">
             <span className="font-bold text-[#0F172A]">
               {t('Total Payable Now')}
             </span>
-            <span className="font-display text-[24px] font-extrabold text-[#165DF5] tabular-nums">
+            <span className="font-display text-[24px] font-extrabold text-[#165DF5] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.totalPayable)}
             </span>
           </div>
@@ -393,7 +396,9 @@ export function MembershipReviewStep({
               {t('I confirm that the onboarding details provided above are accurate and agree to the Kannur City Police Sports Complex track rules and code of conduct.')}
             </strong>
             <span className="block text-[12px] text-[#64748B] mt-1">
-              {t('Completing checkout activates your Synthetic Track membership immediately and issues an official printable GST fee receipt.')}
+              {isPendingWaiverReview
+                ? t('Submitting this Police Fee Waiver sends your application for Sports Complex Admin verification (PENDING_APPROVAL). Your pass and Gate QR activate once approved.')
+                : t('Completing checkout activates your Synthetic Track membership immediately and issues an official printable GST fee receipt.')}
             </span>
           </span>
         </label>
@@ -417,9 +422,9 @@ export function MembershipReviewStep({
           type="button"
           onClick={onBack}
           disabled={submitting}
-          className="btn-glass !h-12 px-6 text-[14px] inline-flex items-center justify-center gap-2"
+          className="btn-glass min-h-[48px] !h-auto py-2.5 px-6 text-[14px] inline-flex items-center justify-center gap-2 text-center"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-4 h-4 shrink-0" />
           <span>{t('Back to Plan')}</span>
         </button>
 
@@ -427,34 +432,40 @@ export function MembershipReviewStep({
           type="button"
           disabled={submitting || isTrackUnavailable}
           onClick={onActivate}
-          className={`btn-primary !h-12 px-7 text-[14.5px] inline-flex items-center justify-center gap-2 ${
+          className={`btn-primary min-h-[48px] !h-auto py-2.5 px-6 sm:px-7 text-[14.5px] inline-flex items-center justify-center gap-2 text-center ${
             submitting || isTrackUnavailable ? 'opacity-55 cursor-not-allowed' : ''
           }`}
         >
           {submitting ? (
             <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t('Activating Membership...')}</span>
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>
+                {isPendingWaiverReview
+                  ? t('Submitting Application...')
+                  : t('Activating Membership...')}
+              </span>
             </>
           ) : isTrackUnavailable ? (
             <>
-              <Lock className="w-4 h-4" />
+              <Lock className="w-4 h-4 shrink-0" />
               <span>{t('Enrollment Temporarily Paused')}</span>
             </>
           ) : user ? (
             <>
-              <CreditCard className="w-4 h-4" />
+              <CreditCard className="w-4 h-4 shrink-0" />
               <span className="tabular-nums">
                 {formData.isPoliceWaiver
-                  ? t('Activate Free Police Pass (₹0.00)')
+                  ? isPendingWaiverReview
+                    ? t('Submit Police Waiver for Verification (₹0.00)')
+                    : t('Activate Free Police Pass (₹0.00)')
                   : `${t('Activate & Pay')} (${formatInr(pricing.totalPayable)})`}
               </span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </>
           ) : (
             <>
               <span>{t('Sign in to Activate')}</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </>
           )}
         </button>

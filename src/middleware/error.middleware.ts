@@ -43,7 +43,7 @@ export function globalErrorHandler(
     res.status(413).json({
       success: false,
       errorCode: 'PAYLOAD_TOO_LARGE',
-      message: 'Request payload exceeds the maximum allowed size limit (100 KB).',
+      message: 'Request payload exceeds the maximum allowed size limit.',
     });
     return;
   }

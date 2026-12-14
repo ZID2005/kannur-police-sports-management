@@ -1,5 +1,4 @@
-import { Link } from 'react-router-dom';
-import { ArrowLeft, Check, ReceiptText, ShieldCheck } from 'lucide-react';
+import { Check, ReceiptText, ShieldCheck } from 'lucide-react';
 import type { BackendGstMode } from '@/api/client';
 import { useLanguage } from '@/context/LanguageContext';
 import { membershipOnboardingSteps } from '@/data/mockData';
@@ -39,15 +38,11 @@ export function MembershipStepperSidebar({
   return (
     <aside className="w-full lg:col-span-4 flex-shrink-0">
       {/* Mobile Progress Header */}
-      <div className="lg:hidden mb-5 rounded-[22px] bg-white/90 backdrop-blur-xl border border-slate-200/85 p-4 shadow-sm">
-        <div className="flex items-center justify-between w-full mb-3">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#64748B] hover:text-[#165DF5] transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{t('Back to home')}</span>
-          </Link>
+      <div className="lg:hidden rounded-[22px] bg-white/90 backdrop-blur-xl border border-slate-200/85 p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full mb-3">
+          <span className="text-[13px] font-bold text-[#0F172A]">
+            {t('Membership Onboarding')}
+          </span>
           <span className="text-[12.5px] font-bold text-[#165DF5]">
             {t(`Step ${currentStep} of 3`)}
           </span>
@@ -57,6 +52,8 @@ export function MembershipStepperSidebar({
           {membershipOnboardingSteps.map((item) => {
             const canClick = item.step <= maxReachedStep;
             const isActiveOrDone = item.step <= currentStep;
+            const mobileShortLabel =
+              item.step === 1 ? t('Details') : item.step === 2 ? t('Plan') : t('Review');
             return (
               <button
                 key={item.step}
@@ -64,21 +61,22 @@ export function MembershipStepperSidebar({
                 disabled={!canClick}
                 onClick={() => canClick && onSelectStep(item.step)}
                 aria-label={`Step ${item.step}: ${item.label}`}
-                className="flex flex-col gap-1.5 text-left disabled:cursor-default"
+                className="min-w-0 overflow-hidden min-h-[40px] flex flex-col justify-center gap-1.5 text-left disabled:cursor-default"
               >
                 <span
-                  className={`h-1.5 rounded-full transition-colors ${isActiveOrDone ? 'bg-[#165DF5]' : 'bg-slate-200'
+                  className={`h-1.5 w-full rounded-full transition-colors ${isActiveOrDone ? 'bg-[#165DF5]' : 'bg-slate-200'
                     }`}
                 />
                 <span
-                  className={`text-[11px] font-semibold truncate ${item.step === currentStep
+                  className={`text-[11px] font-semibold truncate w-full ${item.step === currentStep
                       ? 'text-[#0F172A]'
                       : isActiveOrDone
                         ? 'text-[#475569]'
                         : 'text-[#94A3B8]'
                     }`}
                 >
-                  {item.step}. {item.label}
+                  <span className="sm:hidden">{item.step}. {mobileShortLabel}</span>
+                  <span className="hidden sm:inline">{item.step}. {item.label}</span>
                 </span>
               </button>
             );

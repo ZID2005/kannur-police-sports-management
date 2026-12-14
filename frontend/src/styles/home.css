@@ -158,12 +158,24 @@
 
 /* Modern Neutral Segmented Control (Auth) */
 .auth-segmented {
-  height: 38px;
+  min-height: 40px;
+  height: 40px;
   background: #f1f5f9;
   border-radius: 12px;
   padding: 3px;
   position: relative;
   border: 1px solid #e2e8f0;
+}
+
+@media (max-width: 639px) {
+  .auth-input {
+    font-size: 16px;
+  }
+
+  .auth-segmented {
+    min-height: 44px;
+    height: 44px;
+  }
 }
 
 .auth-segmented-thumb {
@@ -217,11 +229,13 @@
     border-color 300ms ease;
 }
 
-.home-facility-card:hover {
-  transform: translateY(-5px);
-  box-shadow:
-    0 24px 48px -16px rgba(31, 111, 255, 0.22),
-    0 0 0 1.5px rgba(31, 111, 255, 0.45);
+@media (hover: hover) {
+  .home-facility-card:hover {
+    transform: translateY(-5px);
+    box-shadow:
+      0 24px 48px -16px rgba(31, 111, 255, 0.22),
+      0 0 0 1.5px rgba(31, 111, 255, 0.45);
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -232,8 +246,8 @@
   display: inline-block;
   overflow: hidden;
   vertical-align: bottom;
-  padding-bottom: 0.08em;
-  margin-bottom: -0.08em;
+  padding-block: 0.14em;
+  margin-block: -0.14em;
 }
 
 @keyframes text-mask-up {
@@ -318,8 +332,10 @@
     opacity 250ms ease;
 }
 
-.home-facility-card:hover .busy-bar {
-  transform: scaleY(1.14);
+@media (hover: hover) {
+  .home-facility-card:hover .busy-bar {
+    transform: scaleY(1.14);
+  }
 }
 
 /* Arrow diagonal glide on card hover */
@@ -327,8 +343,29 @@
   transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.home-facility-card:hover .arrow-glide {
-  transform: translate(2px, -2px);
+@media (hover: hover) {
+  .home-facility-card:hover .arrow-glide {
+    transform: translate(2px, -2px);
+  }
+}
+
+/* Reduce GPU fill-rate load on mobile viewports */
+@media (max-width: 767px) {
+  .auth-shell-frame,
+  .liquid-glass-card {
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .ambient-glow-tr,
+  .ambient-glow-bl {
+    animation: none;
+    filter: blur(36px);
+    width: 420px;
+    height: 420px;
+  }
+  .text-gradient-kinetic {
+    animation: none;
+  }
 }
 
 /* Respect reduced motion preferences */
@@ -338,10 +375,16 @@
   .animate-word-cycle,
   .text-gradient-kinetic,
   .ambient-glow-tr,
-  .ambient-glow-bl {
+  .ambient-glow-bl,
+  .auth-shell-frame,
+  .liquid-glass-card,
+  .shake-active {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;
+  }
+  .home-facility-card {
+    transition: none !important;
   }
 }

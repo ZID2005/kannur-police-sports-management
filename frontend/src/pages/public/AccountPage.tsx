@@ -41,7 +41,13 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { membershipGenderOptions } from '@/data/mockData';
 import { computeMemberActivityInsights } from '@/utils/memberActivity';
+import { formatIstDate, getTodayIstIso } from '@/utils/istDate';
 import { prefetchUserMemberships } from '@/utils/idCardCache';
+import {
+  getUserRoleDisplayLabel,
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '@/utils/userAccess';
 import '@/styles/membership.css';
 
 function getInitials(name?: string | null): string {
@@ -53,15 +59,15 @@ function getInitials(name?: string | null): string {
 }
 
 function formatDate(iso?: string | null): string {
-  if (!iso) return 'Not provided';
-  const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: iso.length === 10 ? 'UTC' : undefined,
-  });
+  return formatIstDate(
+    iso,
+    {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    'Not provided',
+  );
 }
 
 function formatGenderLabel(gender: BackendGender | null | undefined): string {
@@ -179,16 +185,17 @@ export default function AccountPage() {
       computeMemberActivityInsights({
         bookings,
         memberships,
-        userRole: user?.role,
+        userRole: isVerifiedGovtUser(user)
+          ? 'GOVT_PERSONNEL'
+          : user?.role === 'GOVT_PERSONNEL'
+            ? 'PUBLIC'
+            : user?.role,
       }),
-    [bookings, memberships, user?.role],
+    [bookings, memberships, user],
   );
 
   const activePass = useMemo(
-    () =>
-      memberships.find(
-        (m) => m.status === 'ACTIVE' && m.renewal_status !== 'RENEWAL_NEEDED',
-      ) ?? null,
+    () => memberships.find((m) => isTrackPassEffectivelyActive(m)) ?? null,
     [memberships],
   );
 
@@ -249,9 +256,9 @@ export default function AccountPage() {
         permanent_address: editForm.sameAsPresent
           ? combinedPresent || null
           : editForm.permanent_address.trim() || null,
-        designation: user.role === 'GOVT_PERSONNEL' ? editForm.designation.trim() || null : null,
+        designation: isVerifiedGovtUser(user) ? editForm.designation.trim() || null : null,
         office_address:
-          user.role === 'GOVT_PERSONNEL' ? editForm.office_address.trim() || null : null,
+          isVerifiedGovtUser(user) ? editForm.office_address.trim() || null : null,
         track_purpose: editForm.track_purpose.trim() || null,
         is_registered_sportsperson: editForm.is_registered_sportsperson,
         sport_discipline: editForm.is_registered_sportsperson
@@ -293,11 +300,11 @@ export default function AccountPage() {
               {t('Sign in or create an account to view and manage your profile, saved address details, and booking activity.')}
             </p>
           </div>
-          <div className="flex items-center gap-2.5 mt-1">
-            <Link to="/login" className="btn-primary !h-11 px-6 text-[14px] inline-flex items-center">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1 w-full">
+            <Link to="/login" className="btn-primary w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-6 text-[14px] inline-flex items-center justify-center">
               {t('Sign in')}
             </Link>
-            <Link to="/register" className="btn-glass !h-11 px-5 text-[14px] inline-flex items-center">
+            <Link to="/register" className="btn-glass w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-5 text-[14px] inline-flex items-center justify-center">
               {t('Create account')}
             </Link>
           </div>
@@ -317,7 +324,9 @@ export default function AccountPage() {
 
   if (!user) return null;
 
-  const isGovt = user.role === 'GOVT_PERSONNEL';
+  const isGovt = isVerifiedGovtUser(user);
+  const isStaffAdmin = user.role === 'STAFF_ADMIN';
+  const roleDisplayLabel = t(getUserRoleDisplayLabel(user));
   const formattedPresentAddress = [user.present_address, user.city_locality, user.pin_code]
     .filter(Boolean)
     .join(', ');
@@ -416,7 +425,7 @@ export default function AccountPage() {
           <button
             type="button"
             onClick={() => setSaveSuccess(null)}
-            className="text-emerald-700 hover:text-emerald-900"
+            className="w-9 h-9 min-w-[36px] min-h-[36px] rounded-lg inline-flex items-center justify-center text-emerald-700 hover:text-emerald-900 hover:bg-emerald-100 transition shrink-0"
             aria-label="Dismiss"
           >
             <X className="w-4 h-4" />
@@ -497,8 +506,8 @@ export default function AccountPage() {
       </section>
 
       {/* Main Identity & Tariff Tier Card */}
-      <section className="rounded-[26px] bg-white/90 backdrop-blur-2xl border border-slate-200/85 p-6 sm:p-7 shadow-[0_18px_44px_-18px_rgba(15,23,42,0.12)] flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="flex items-start sm:items-center gap-4">
+      <section className="rounded-[26px] bg-white/90 backdrop-blur-2xl border border-slate-200/85 p-5 sm:p-7 shadow-[0_18px_44px_-18px_rgba(15,23,42,0.12)] flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
           {user.photo_data_url ? (
             <img
               src={user.photo_data_url}
@@ -510,9 +519,9 @@ export default function AccountPage() {
               {getInitials(user.full_name)}
             </div>
           )}
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-[22px] sm:text-[24px] font-extrabold text-[#0F172A] leading-tight">
+              <h2 className="font-display text-[21px] sm:text-[24px] font-extrabold text-[#0F172A] leading-tight break-words">
                 {user.full_name}
               </h2>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11.5px] font-bold">
@@ -522,11 +531,11 @@ export default function AccountPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13.5px] text-[#64748B] mt-1">
-              <span className="font-mono text-[#334155]">@{user.username}</span>
+              <span className="font-mono text-[#334155] break-all">@{user.username}</span>
               {user.email ? (
-                <span className="inline-flex items-center gap-1.5 text-[#334155] font-medium">
-                  <Mail className="w-3.5 h-3.5 text-[#165DF5]" />
-                  {user.email}
+                <span className="inline-flex items-center gap-1.5 text-[#334155] font-medium min-w-0 break-all">
+                  <Mail className="w-3.5 h-3.5 text-[#165DF5] shrink-0" />
+                  <span className="break-all">{user.email}</span>
                 </span>
               ) : (
                 <button
@@ -551,13 +560,15 @@ export default function AccountPage() {
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <span
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-bold ${
-                  isGovt
-                    ? 'bg-blue-50 border-blue-200 text-[#0F50DC]'
-                    : 'bg-slate-100 border-slate-200 text-[#334155]'
+                  isStaffAdmin
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    : isGovt
+                      ? 'bg-blue-50 border-blue-200 text-[#0F50DC]'
+                      : 'bg-slate-100 border-slate-200 text-[#334155]'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                {isGovt ? t('Govt / Police') : t('General Public')}
+                {roleDisplayLabel}
               </span>
               {user.gender && (
                 <span className="inline-flex items-center px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[12px] font-bold">
@@ -565,9 +576,11 @@ export default function AccountPage() {
                 </span>
               )}
               <span className="text-[12.5px] text-[#475569]">
-                {isGovt
-                  ? t('Eligible for subsidized Govt / Police facility concession rates.')
-                  : t('Standard General Public facility tariffs apply.')}
+                {isStaffAdmin
+                  ? t('Staff Administrator account with Admin Console access.')
+                  : isGovt
+                    ? t('Eligible for subsidized Govt / Police facility concession rates.')
+                    : t('Standard General Public facility tariffs apply.')}
               </span>
             </div>
           </div>
@@ -699,7 +712,7 @@ export default function AccountPage() {
                         role="radio"
                         aria-checked={isSelected}
                         onClick={() => setEditForm((p) => ({ ...p, gender: opt.value }))}
-                        className={`flex-1 h-10 px-1.5 rounded-[10px] text-[12px] sm:text-[13px] font-semibold transition-all truncate ${
+                        className={`flex-1 min-h-[44px] h-auto py-2 px-1.5 rounded-[10px] text-[11.5px] sm:text-[12.5px] font-semibold leading-tight transition-all ${
                           isSelected
                             ? 'bg-[#165DF5] text-white shadow-sm'
                             : 'text-[#475569] hover:text-[#0F172A] hover:bg-white/70'
@@ -722,10 +735,10 @@ export default function AccountPage() {
                   <input
                     id="profile-dob"
                     type="date"
-                    max={new Date().toISOString().slice(0, 10)}
+                    max={getTodayIstIso()}
                     value={editForm.date_of_birth}
                     onChange={(e) => setEditForm((p) => ({ ...p, date_of_birth: e.target.value }))}
-                    className="membership-input pl-10 pr-3.5"
+                    className="membership-input min-w-0 max-w-full appearance-none [-webkit-appearance:none] pl-10 pr-3.5"
                   />
                 </div>
               </div>
@@ -798,7 +811,7 @@ export default function AccountPage() {
               </div>
 
               {/* Same as Present Toggle */}
-              <div className="md:col-span-2 flex items-center justify-between gap-3 rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3">
+              <label className="md:col-span-2 min-h-[44px] flex items-center justify-between gap-3 rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3 cursor-pointer select-none">
                 <span className="text-[13px] font-medium text-[#334155]">
                   {t('Permanent address is the same as present address')}
                 </span>
@@ -817,7 +830,7 @@ export default function AccountPage() {
                 >
                   <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
                 </button>
-              </div>
+              </label>
 
               {!editForm.sameAsPresent && (
                 <div className="md:col-span-2 flex flex-col gap-1.5">
@@ -899,7 +912,7 @@ export default function AccountPage() {
               </div>
 
               {/* Registered Sportsperson Switch */}
-              <div className="md:col-span-2 flex items-center justify-between gap-3 rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3">
+              <label className="md:col-span-2 min-h-[44px] flex items-center justify-between gap-3 rounded-[14px] bg-slate-50 border border-slate-200/75 px-4 py-3 cursor-pointer select-none">
                 <span className="text-[13px] font-medium text-[#334155]">
                   {t('Registered Sportsperson')}
                 </span>
@@ -921,7 +934,7 @@ export default function AccountPage() {
                 >
                   <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
                 </button>
-              </div>
+              </label>
 
               {editForm.is_registered_sportsperson && (
                 <>
@@ -965,7 +978,7 @@ export default function AccountPage() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 disabled={saving}
@@ -973,14 +986,14 @@ export default function AccountPage() {
                   setIsEditing(false);
                   setSaveError(null);
                 }}
-                className="btn-glass !h-11 px-5 text-[13.5px]"
+                className="btn-glass w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px]"
               >
                 {t('Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="btn-primary !h-11 px-6 text-[13.5px] inline-flex items-center gap-2"
+                className="btn-primary w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-6 text-[13.5px] inline-flex items-center justify-center gap-2"
               >
                 {saving ? (
                   <>
@@ -1002,21 +1015,21 @@ export default function AccountPage() {
               <span className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
                 {t('Account Identity & Demographics')}
               </span>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="min-w-0">
                   <span className="block text-[11.5px] text-[#64748B]">
                     {t('Username')}
                   </span>
-                  <span className="font-mono font-semibold text-[#0F172A] mt-0.5 block truncate">
+                  <span className="font-mono font-semibold text-[#0F172A] mt-0.5 block break-all">
                     @{user.username}
                   </span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="block text-[11.5px] text-[#64748B]">
                     {t('Registered Email')}
                   </span>
                   {user.email ? (
-                    <span className="font-semibold text-[#0F172A] mt-0.5 block truncate">
+                    <span className="font-semibold text-[#0F172A] mt-0.5 block break-all">
                       {user.email}
                     </span>
                   ) : (
@@ -1046,7 +1059,7 @@ export default function AccountPage() {
                     {user.date_of_birth ? formatDate(user.date_of_birth) : t('Not provided')}
                   </span>
                 </div>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <span className="block text-[11.5px] text-[#64748B]">
                     {t("Father's or Mother's Name")}
                   </span>
@@ -1143,10 +1156,10 @@ export default function AccountPage() {
 
           <Link
             to="/my-bookings#activity-insights"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[12.5px] font-semibold transition whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-full bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[12.5px] font-semibold text-center transition sm:whitespace-nowrap"
           >
             <span>{t('View 6-Month Insights & Charts')}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
           </Link>
         </div>
 

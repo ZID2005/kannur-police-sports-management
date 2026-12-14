@@ -159,7 +159,7 @@ describe('Razorpay Swappable Payment Gateway, Signature Verify, Webhooks & Polic
 
   it('computes integer paise strictly server-side on order creation and blocks unapproved PEN accounts with 403', async () => {
     const arjunCookies = await loginAs('arjun_menon', 'ArjunSports@2026!');
-    const futureDate = getFutureDateIst(4);
+    const futureDate = getFutureWeekdayIst(4);
 
     // Reserve 1 hour Full Court on Floodlit Football Turf morning session (Public: 1000 + 18% GST 180 = Rs 1180.00 = 118000 paise)
     const reserveRes = await request(app)
@@ -456,7 +456,7 @@ describe('Razorpay Swappable Payment Gateway, Signature Verify, Webhooks & Polic
     expect(dupCaptureRes.status).toBe(200);
     expect(dupCaptureRes.body.data.deduplicated).toBe(true);
 
-    // Booking 2: payment.failed webhook marks payment FAILED and releases PENDING_PAYMENT slot hold cleanly
+    // Booking 2: payment.failed webhook marks ONLY the payment FAILED while keeping the active PENDING_PAYMENT hold intact for retry
     const r2 = await request(app)
       .post('/api/bookings/reserve')
       .set('Cookie', arjunCookies)
@@ -498,7 +498,8 @@ describe('Razorpay Swappable Payment Gateway, Signature Verify, Webhooks & Polic
     expect(failRes.status).toBe(200);
 
     const b2After = await activeDb.slotBooking.findUnique({ where: { id: b2Id } });
-    expect(b2After?.status).toBe(SlotBookingStatus.CANCELLED);
+    expect(b2After?.status).toBe(SlotBookingStatus.PENDING_PAYMENT);
+    expect((b2After as any)?.holdExpiresAt).toBeTruthy();
     const p2After = await activeDb.payment.findUnique({ where: { gatewayOrderId: orderId2 } });
     expect(p2After?.status).toBe(PaymentStatus.FAILED);
   });
@@ -649,8 +650,8 @@ describe('Razorpay Swappable Payment Gateway, Signature Verify, Webhooks & Polic
     const arjunCookies = await loginAs('arjun_menon', 'ArjunSports@2026!');
     const adminCookies = await loginAs('insp_rajeev', 'KcpAdmin@2026!');
 
-    // 1. Booking A: >= 24h prior to slot (5 days ahead) -> 100% Full Refund
-    const fullRefundDate = getFutureDateIst(5);
+    // 1. Booking A: >= 24h prior to slot (5+ days ahead, weekday rate) -> 100% Full Refund
+    const fullRefundDate = getFutureWeekdayIst(5);
     const resA = await request(app)
       .post('/api/bookings/reserve')
       .set('Cookie', arjunCookies)
@@ -1086,5 +1087,120 @@ describe('Razorpay Swappable Payment Gateway, Signature Verify, Webhooks & Polic
         gst_amount: '0.00',
       })
     ).toBe('0.00');
+  });
+
+  it('persists REFUND_FAILED with sanitized notes, logs BOOKING_REFUND_FAILED, and notifies the member when a late-payment collision auto-refund API call throws', async () => {
+    const arjunCookies = await loginAs('arjun_menon', 'ArjunSports@2026!');
+    const priyaCookies = await loginAs('priya_mohan', 'PriyaSports@2026!');
+    const bookingDate = getFutureDateIst(7);
+
+    // 1. Arjun creates a hold and Razorpay order
+    const arjunReserve = await request(app)
+      .post('/api/bookings/reserve')
+      .set('Cookie', arjunCookies)
+      .send({
+        facility_code: 'POLICE_TURF',
+        booking_date: bookingDate,
+        start_time: '07:00',
+        end_time: '08:00',
+        court_partition: 'FULL',
+      });
+    expect(arjunReserve.status).toBe(201);
+    const arjunBooking = arjunReserve.body.data.booking;
+
+    const orderRes = await request(app)
+      .post('/api/payments/razorpay/create-order')
+      .set('Cookie', arjunCookies)
+      .send({ reference_type: 'SLOT_BOOKING', reference_id: arjunBooking.id });
+    expect(orderRes.status).toBe(201);
+    const arjunOrderId = orderRes.body.data.orderId;
+
+    // 2. Expire Arjun's hold and let Priya book & confirm the exact same slot
+    await activeDb.slotBooking.update({
+      where: { id: arjunBooking.id },
+      data: { holdExpiresAt: new Date(Date.now() - 60_000) } as any,
+    });
+
+    const priyaReserve = await request(app)
+      .post('/api/bookings/reserve')
+      .set('Cookie', priyaCookies)
+      .send({
+        facility_code: 'POLICE_TURF',
+        booking_date: bookingDate,
+        start_time: '07:00',
+        end_time: '08:00',
+        court_partition: 'FULL',
+      });
+    expect(priyaReserve.status).toBe(201);
+
+    const priyaOrder = await request(app)
+      .post('/api/payments/razorpay/create-order')
+      .set('Cookie', priyaCookies)
+      .send({ reference_type: 'SLOT_BOOKING', reference_id: priyaReserve.body.data.booking.id });
+    expect(priyaOrder.status).toBe(201);
+
+    const priyaPayId = 'pay_priya_won_slot_001';
+    const priyaVerify = await request(app)
+      .post('/api/payments/razorpay/verify')
+      .set('Cookie', priyaCookies)
+      .send({
+        razorpay_order_id: priyaOrder.body.data.orderId,
+        razorpay_payment_id: priyaPayId,
+        razorpay_signature: signCheckoutPayload(priyaOrder.body.data.orderId, priyaPayId),
+      });
+    expect(priyaVerify.status).toBe(200);
+
+    // 3. Arjun's late capture triggers collision auto-refund, which throws a gateway error with sensitive URL/key
+    mockPaymentsRefund.mockRejectedValueOnce(
+      new Error(
+        'Razorpay 502 upstream error at https://api.razorpay.com/v1/payments with key rzp_test_secret123'
+      )
+    );
+
+    const arjunLatePayId = 'pay_arjun_late_fail_001';
+    const verifyRes = await request(app)
+      .post('/api/payments/razorpay/verify')
+      .set('Cookie', arjunCookies)
+      .send({
+        razorpay_order_id: arjunOrderId,
+        razorpay_payment_id: arjunLatePayId,
+        razorpay_signature: signCheckoutPayload(arjunOrderId, arjunLatePayId),
+      });
+
+    expect(verifyRes.status).toBe(409);
+    expect(verifyRes.body.errorCode).toBe('HOLD_EXPIRED_SLOT_TAKEN');
+    expect(verifyRes.body.details.refund_status).toBe('REFUND_FAILED');
+    expect(verifyRes.body.details.refund_id).toBeNull();
+
+    const failedPayment = await activeDb.payment.findUnique({
+      where: { gatewayOrderId: arjunOrderId },
+    });
+    expect(failedPayment?.refundStatus).toBe('REFUND_FAILED');
+    expect(failedPayment?.gatewayRefundId).toBeNull();
+    expect(failedPayment?.notes).toContain('[redacted-url]');
+    expect(failedPayment?.notes).toContain('[redacted]');
+    expect(failedPayment?.notes).not.toContain('rzp_test_secret123');
+    expect(failedPayment?.notes).not.toContain('https://api.razorpay.com');
+
+    const failedLogs = await activeDb.auditLog.findMany({
+      where: {
+        action_category: 'BOOKING_REFUND_FAILED',
+        target_ref_id: arjunBooking.booking_code,
+      },
+    });
+    expect(failedLogs).toHaveLength(1);
+    expect(failedLogs[0].details.failure_reason).not.toContain('rzp_test_secret123');
+
+    const notifsRes = await request(app).get('/api/notifications').set('Cookie', arjunCookies);
+    expect(notifsRes.status).toBe(200);
+    expect(notifsRes.body.data.notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'REFUND_FAILED',
+          refundStatus: 'REFUND_FAILED',
+          bookingCode: arjunBooking.booking_code,
+        }),
+      ])
+    );
   });
 });

@@ -46,9 +46,13 @@ import {
   formatDateOnly,
   formatDateToTime,
   formatEndDateToTime,
+  getCurrentIstDateAndMinutes,
+  getIstDayOfWeek,
   getTodayIstDateStr,
   parseDateOnly,
+  timeToMinutes,
 } from '../../utils/time';
+import { resolveEffectiveUserCategory } from '../../utils/userAccess';
 import {
   acquireFacilityDateTxLocks,
   isBookingHoldActive,
@@ -637,6 +641,7 @@ export class RazorpayService {
                   full_name: true,
                   email: true,
                   role: true,
+                  govtVerificationStatus: true,
                   photo_data_url: true,
                 },
               },
@@ -658,6 +663,7 @@ export class RazorpayService {
                   full_name: true,
                   email: true,
                   role: true,
+                  govtVerificationStatus: true,
                 },
               },
             },
@@ -666,11 +672,7 @@ export class RazorpayService {
             throw new AppError('Referenced booking record not found.', 404, 'BOOKING_NOT_FOUND');
           }
 
-          const userRole = payment.user?.role ?? booking.user?.role ?? UserRole.PUBLIC;
-          const userCategory =
-            userRole === UserRole.GOVT_PERSONNEL
-              ? UserCategory.GOVT_PERSONNEL
-              : UserCategory.PUBLIC;
+          const userCategory = resolveEffectiveUserCategory(payment.user ?? booking.user);
 
           const gstMode = extractSavedGstMode(payment.gst_mode ? payment : booking);
           const pricingBreakdown =
@@ -744,18 +746,47 @@ export class RazorpayService {
             };
           }
 
-          // Guard against late-payment collision if this hold expired and another user took capacity
+          // Guard against late-payment collision if this hold expired and another user took capacity,
+          // an Admin authority block / weekly block now covers the slot, or the slot is now in the past (IST)
           const conflictingPartitions = getConflictingPartitions(booking.court_partition);
-          const rawOtherBookings = await tx.slotBooking.findMany({
-            where: {
-              facility_id: booking.facility_id,
-              booking_date: booking.booking_date,
-              status: {
-                in: [SlotBookingStatus.CONFIRMED, SlotBookingStatus.PENDING_PAYMENT],
+          const bookingDateStr = formatDateOnly(booking.booking_date);
+          const bookingDayOfWeek = getIstDayOfWeek(bookingDateStr);
+          const authorityBlockDelegate =
+            (tx as any).authorityBlock ?? (prisma as any).authorityBlock;
+          const weeklyBlockDelegate =
+            (tx as any).facilityWeeklyBlock ?? (prisma as any).facilityWeeklyBlock;
+
+          const [rawOtherBookings, activeAuthorityBlocks, activeWeeklyBlocks] = await Promise.all([
+            tx.slotBooking.findMany({
+              where: {
+                facility_id: booking.facility_id,
+                booking_date: booking.booking_date,
+                status: {
+                  in: [SlotBookingStatus.CONFIRMED, SlotBookingStatus.PENDING_PAYMENT],
+                },
+                court_partition: { in: conflictingPartitions },
               },
-              court_partition: { in: conflictingPartitions },
-            },
-          });
+            }),
+            authorityBlockDelegate && typeof authorityBlockDelegate.findMany === 'function'
+              ? (authorityBlockDelegate.findMany({
+                  where: {
+                    facility_id: booking.facility_id,
+                    block_date: booking.booking_date,
+                    is_active: true,
+                    court_partition: { in: conflictingPartitions },
+                  },
+                }) as Promise<any[]>)
+              : Promise.resolve([] as any[]),
+            weeklyBlockDelegate && typeof weeklyBlockDelegate.findMany === 'function'
+              ? (weeklyBlockDelegate.findMany({
+                  where: {
+                    facility_id: booking.facility_id,
+                    day_of_week: bookingDayOfWeek,
+                    is_active: true,
+                  },
+                }) as Promise<any[]>)
+              : Promise.resolve([] as any[]),
+          ]);
 
           const overlappingActiveOthers = (rawOtherBookings as any[]).filter(
             (other) =>
@@ -793,6 +824,24 @@ export class RazorpayService {
                 ? overlappingActiveOthers.length >= facilitySlotCapacity
                 : overlappingActiveOthers.length > 0;
 
+          const hasAuthorityBlockCollision = activeAuthorityBlocks.some((blk) =>
+            doTimeRangesOverlap(booking.start_time, booking.end_time, blk.start_time, blk.end_time)
+          );
+          const hasWeeklyBlockCollision = activeWeeklyBlocks.some((wb) =>
+            doTimeRangesOverlap(booking.start_time, booking.end_time, wb.start_time, wb.end_time)
+          );
+          const { todayIst, nowIstMinutes } = getCurrentIstDateAndMinutes(txNow);
+          const bookingStartMins = timeToMinutes(formatDateToTime(booking.start_time));
+          const isSlotNowInPast =
+            bookingDateStr < todayIst ||
+            (bookingDateStr === todayIst && bookingStartMins <= nowIstMinutes);
+
+          const hasCollision =
+            hasOtherSlotCollision ||
+            hasAuthorityBlockCollision ||
+            hasWeeklyBlockCollision ||
+            isSlotNowInPast;
+
           const bookingHoldExpiredOrClosed =
             booking.status === SlotBookingStatus.CANCELLED ||
             booking.status === SlotBookingStatus.REFUNDED ||
@@ -807,7 +856,7 @@ export class RazorpayService {
           if (
             booking.status === SlotBookingStatus.REFUNDED ||
             wasManuallyCancelled ||
-            (bookingHoldExpiredOrClosed && hasOtherSlotCollision)
+            (bookingHoldExpiredOrClosed && hasCollision)
           ) {
             if (booking.status !== SlotBookingStatus.CANCELLED && booking.status !== SlotBookingStatus.REFUNDED) {
               await tx.slotBooking.update({
@@ -955,16 +1004,69 @@ export class RazorpayService {
 
       // Execute Razorpay refund outside the DB transaction lock
       const gateway = getPaymentGateway();
-      const refundResult = await gateway.refundPayment({
-        paymentId: params.paymentId,
-        amountPaise: phaseOneResult.refundPaise,
-        speed: 'normal',
-        receipt: phaseOneResult.bookingCode,
-        notes: {
-          booking_code: phaseOneResult.bookingCode,
-          reason: 'LATE_PAYMENT_HOLD_EXPIRED_COLLISION',
-        },
-      });
+      let refundResult: Awaited<ReturnType<typeof gateway.refundPayment>>;
+      try {
+        refundResult = await gateway.refundPayment({
+          paymentId: params.paymentId,
+          amountPaise: phaseOneResult.refundPaise,
+          speed: 'normal',
+          receipt: phaseOneResult.bookingCode,
+          notes: {
+            booking_code: phaseOneResult.bookingCode,
+            reason: 'LATE_PAYMENT_HOLD_EXPIRED_COLLISION',
+          },
+        });
+      } catch (refundError) {
+        const rawErrMsg =
+          refundError instanceof Error && refundError.message
+            ? refundError.message
+            : 'Gateway refund request failed';
+        const sanitizedReason =
+          rawErrMsg
+            .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+            .replace(/rzp_(?:test|live)_[a-zA-Z0-9]+/gi, '[redacted]')
+            .replace(/(?:bearer\s+\S+|secret\s*[:=]\s*\S+|token\s*[:=]\s*\S+|authorization\s*[:=]\s*\S+)/gi, '[redacted]')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 180) || 'Gateway refund request failed';
+
+        await prisma.payment.update({
+          where: { id: phaseOneResult.paymentId },
+          data: {
+            refundStatus: 'REFUND_FAILED',
+            notes: `Late payment collision auto-refund failed (${sanitizedReason}). Manual Sports Complex desk reconciliation required.`,
+          } as any,
+        });
+
+        await recordAuditLog({
+          officerId: phaseOneResult.userId,
+          actionCategory: 'BOOKING_REFUND_FAILED',
+          actionDescription: `Automatic full refund (INR ${phaseOneResult.refundAmountInr.toFixed(2)}, REFUND_FAILED) failed for late-captured booking '${phaseOneResult.bookingCode}' after hold expiry collision: ${sanitizedReason}`,
+          targetRefId: phaseOneResult.bookingCode,
+          details: {
+            booking_id: phaseOneResult.bookingId,
+            booking_code: phaseOneResult.bookingCode,
+            payment_id: phaseOneResult.paymentId,
+            gateway_payment_id: params.paymentId,
+            refunded_amount: phaseOneResult.refundAmountInr.toFixed(2),
+            refund_paise: phaseOneResult.refundPaise,
+            refund_status: 'REFUND_FAILED',
+            reason: 'LATE_PAYMENT_HOLD_EXPIRED_COLLISION',
+            failure_reason: sanitizedReason,
+          },
+          ipAddress: '127.0.0.1',
+        }).catch(() => {});
+
+        return {
+          collisionRefunded: true,
+          refundId: null,
+          refundStatus: 'REFUND_FAILED',
+          refundedAmount: phaseOneResult.refundAmountInr.toFixed(2),
+          bookingCode: phaseOneResult.bookingCode,
+          message:
+            'Your 10-minute slot hold expired and the slot has already been booked by another user. Automatic refund initiation could not be completed right now; our Sports Complex desk has been flagged to process your full refund manually.',
+        };
+      }
 
       const resolvedRefundStatus = normalizePaymentRefundStatus(
         refundResult.rawStatus ?? refundResult.status
@@ -1032,6 +1134,7 @@ export class RazorpayService {
               full_name: true,
               email: true,
               role: true,
+              govtVerificationStatus: true,
               photo_data_url: true,
             },
           },
@@ -1044,12 +1147,6 @@ export class RazorpayService {
 
       const alreadySettled =
         payment.status === PaymentStatus.SETTLED || payment.status === PaymentStatus.REFUNDED;
-
-      const userRole = payment.user?.role ?? UserRole.PUBLIC;
-      const userCategory =
-        userRole === UserRole.GOVT_PERSONNEL
-          ? UserCategory.GOVT_PERSONNEL
-          : UserCategory.PUBLIC;
 
       // ReferenceType === MEMBERSHIP
       const membership = await tx.membership.findUnique({
@@ -1067,6 +1164,7 @@ export class RazorpayService {
               full_name: true,
               email: true,
               role: true,
+              govtVerificationStatus: true,
               photo_data_url: true,
             },
           },
@@ -1079,6 +1177,12 @@ export class RazorpayService {
           'MEMBERSHIP_NOT_FOUND'
         );
       }
+
+      const userCategory = resolveEffectiveUserCategory(payment.user ?? membership.user);
+      const userRole =
+        userCategory === UserCategory.GOVT_PERSONNEL
+          ? UserRole.GOVT_PERSONNEL
+          : UserRole.PUBLIC;
 
       const gstMode = normalizeGstMode(
         (payment as any).gst_mode ?? (membership.facility as any)?.gst_mode
@@ -1141,6 +1245,7 @@ export class RazorpayService {
                   full_name: true,
                   email: true,
                   role: true,
+                  govtVerificationStatus: true,
                   photo_data_url: true,
                 },
               },
@@ -1496,18 +1601,6 @@ export class RazorpayService {
               ...(paymentId && !payment.gatewayPaymentId ? { gatewayPaymentId: paymentId } : {}),
             },
           });
-
-          if (payment.reference_type === PaymentReferenceType.SLOT_BOOKING) {
-            const booking = await prisma.slotBooking.findUnique({
-              where: { id: payment.reference_id },
-            });
-            if (booking && booking.status === SlotBookingStatus.PENDING_PAYMENT) {
-              await prisma.slotBooking.update({
-                where: { id: booking.id },
-                data: { status: SlotBookingStatus.CANCELLED, holdExpiresAt: null } as any,
-              });
-            }
-          }
         }
       }
     } else if (

@@ -1,12 +1,17 @@
 import {
   CourtPartition,
   FacilityCode,
+  GovtVerificationStatus,
   SlotBookingStatus,
   UserCategory,
   UserRole,
 } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { AppError } from '../../utils/AppError';
+import {
+  resolveEffectiveUserCategory,
+  type UserVerificationContext,
+} from '../../utils/userAccess';
 import {
   computeGstAmounts,
   extractFacilityBaseTariffRates,
@@ -133,9 +138,19 @@ export class FacilitiesService {
    * Lists all 4 facilities with operating hours, daily user hour caps,
    * partition rules, and active tariffs for the user's category.
    */
-  static async listFacilities(userRole?: UserRole) {
+  static async listFacilities(
+    userOrRole?: UserRole | UserVerificationContext | null,
+    govtVerificationStatus?: GovtVerificationStatus | null
+  ) {
     const userCategory =
-      userRole === UserRole.GOVT_PERSONNEL ? UserCategory.GOVT_PERSONNEL : UserCategory.PUBLIC;
+      userOrRole && typeof userOrRole === 'object'
+        ? resolveEffectiveUserCategory(userOrRole)
+        : typeof userOrRole === 'string'
+          ? resolveEffectiveUserCategory({
+              role: userOrRole,
+              govtVerificationStatus: govtVerificationStatus ?? null,
+            })
+          : UserCategory.PUBLIC;
 
     const facilities = await prisma.facility.findMany({
       include: {

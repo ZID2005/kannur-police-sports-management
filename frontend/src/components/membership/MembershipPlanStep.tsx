@@ -74,7 +74,7 @@ export function MembershipPlanStep({
             </span>
           )}
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {membershipDurationOptions.map((opt) => {
             const isSelected = formData.selectedMonths === opt.months;
             const estNet = formData.isPoliceWaiver
@@ -171,10 +171,20 @@ export function MembershipPlanStep({
                   {t('Serving / Retired Police Personnel Fee Waiver (Free — ₹0.00)')}
                 </strong>
                 <span className="block text-[11.5px] text-emerald-800/90 mt-0.5">
-                  {t('Self-declared departmental waiver per DO No. 704/2025/KC. No ID, Aadhaar, or document upload required.')}
+                  {isGovt
+                    ? t('Verified Govt / Police account (DO No. 704/2025/KC) — activates immediately at ₹0.00 with instant Digital Member ID Card & Gate QR. No document upload required.')
+                    : t('Available for Serving & Retired Police per DO No. 704/2025/KC (no document upload required). Selecting this waiver submits your application for Admin Verification (PENDING_APPROVAL) before your pass and Gate QR activate.')}
                 </span>
               </span>
             </label>
+            {formData.isPoliceWaiver && !isGovt && (
+              <div
+                role="status"
+                className="mt-1 rounded-[12px] bg-amber-50/95 border border-amber-200 px-3 py-2 text-[11.5px] font-medium text-amber-900 leading-relaxed"
+              >
+                {t('Admin Verification Required (PENDING_APPROVAL): Your pass and Gate QR will activate once approved by Sports Complex Admin.')}
+              </div>
+            )}
           </div>
         )}
 
@@ -242,53 +252,55 @@ export function MembershipPlanStep({
         </div>
 
         <div className="rounded-[16px] bg-slate-50/90 border border-slate-200/75 p-4 flex flex-col gap-2.5 text-[13.5px]">
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {t('Base Fee')} ({formData.selectedMonths}{' '}
               {formData.selectedMonths === 1 ? 'mo' : 'mos'})
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.baseFee)}
             </span>
           </div>
 
-          {(pricing.concessionDiscount > 0 || isGovt || formData.isPoliceWaiver) && (
-            <div className="flex items-center justify-between text-emerald-700">
+          {(pricing.concessionDiscount > 0 || Boolean(formData.isPoliceWaiver)) && (
+            <div className="flex items-center justify-between gap-3 text-emerald-700">
               <span className="font-medium">
                 {formData.isPoliceWaiver
                   ? t('Serving / Retired Police Fee Waiver')
                   : t('Govt / Police Concession')}{' '}
                 ({pricing.concessionPercent}%)
               </span>
-              <span className="font-semibold tabular-nums">
-                −{formatInr(pricing.concessionDiscount)}
+              <span className="font-semibold tabular-nums shrink-0 whitespace-nowrap">
+                {pricing.concessionDiscount > 0
+                  ? `−${formatInr(pricing.concessionDiscount)}`
+                  : t('Waived')}
               </span>
             </div>
           )}
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {pricing.gstMode === 'INCLUSIVE'
                 ? t('Taxable Value')
                 : t('Taxable Subtotal')}
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.taxableSubtotal)}
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>{formatGstBadgeLabel(pricing.gstPercent, pricing.gstMode)}</span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.gstAmount)}
             </span>
           </div>
 
-          <div className="mt-1 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between">
+          <div className="mt-1 pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-3">
             <span className="font-bold text-[#0F172A]">
               {t('Total Payable')}
             </span>
-            <span className="font-display text-[24px] font-extrabold text-[#165DF5] tabular-nums">
+            <span className="font-display text-[24px] font-extrabold text-[#165DF5] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(pricing.totalPayable)}
             </span>
           </div>
@@ -296,13 +308,13 @@ export function MembershipPlanStep({
       </div>
 
       {/* Action Row */}
-      <div className="flex items-center justify-between gap-3 pt-1">
+      <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
         <button
           type="button"
           onClick={onBack}
-          className="btn-glass !h-12 px-6 text-[14px] inline-flex items-center justify-center gap-2"
+          className="btn-glass min-h-[48px] !h-auto py-2.5 px-6 text-[14px] inline-flex items-center justify-center gap-2 text-center"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-4 h-4 shrink-0" />
           <span>{t('Back to Details')}</span>
         </button>
 
@@ -310,12 +322,16 @@ export function MembershipPlanStep({
           type="button"
           disabled={isTrackUnavailable}
           onClick={onContinue}
-          className={`btn-primary !h-12 px-7 text-[14.5px] inline-flex items-center justify-center gap-2 ${
+          className={`btn-primary min-h-[48px] !h-auto py-2.5 px-6 sm:px-7 text-[14.5px] inline-flex items-center justify-center gap-2 text-center ${
             isTrackUnavailable ? 'opacity-55 cursor-not-allowed' : ''
           }`}
         >
-          <span>{t('Review & Activate')}</span>
-          <ArrowRight className="w-4 h-4" />
+          <span>
+            {formData.isPoliceWaiver && !isGovt
+              ? t('Review & Submit Waiver')
+              : t('Review & Activate')}
+          </span>
+          <ArrowRight className="w-4 h-4 shrink-0" />
         </button>
       </div>
     </section>

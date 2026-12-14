@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   Building2,
   CalendarDays,
   CalendarPlus,
@@ -14,6 +15,7 @@ import {
   ReceiptText,
   RotateCcw,
   ShieldCheck,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -36,6 +38,7 @@ import {
 import { triggerNotificationsRefresh } from '@/components/layout/NotificationBell';
 import { BookingReceiptDrawer } from '@/components/bookings/BookingReceiptDrawer';
 import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { PaginationControls } from '@/components/ui/Pagination';
 import { MemberActivityInsights } from '@/components/bookings/MemberActivityInsights';
 import { TrackMembershipProgressCard } from '@/components/membership/TrackMembershipProgressCard';
@@ -44,6 +47,9 @@ import { useFeatures } from '@/context/FeaturesContext';
 import { useLanguage } from '@/context/LanguageContext';
 import type { BookingReceiptData } from '@/types/bookings';
 import { resolveEffectiveTotalPaid } from '@/utils/gstCalc';
+import { formatIstDate, formatIstTime } from '@/utils/istDate';
+import { getIstNowParts, resolveBookingEndMinutes } from '@/utils/memberActivity';
+import { isTrackPassEffectivelyActive, isVerifiedGovtUser } from '@/utils/userAccess';
 import '@/styles/bookings.css';
 
 type FilterTab = 'ALL' | 'UPCOMING' | 'CONFIRMED' | 'PENDING_PAYMENT' | 'CANCELLED';
@@ -60,16 +66,16 @@ function formatTime12h(hhmm: string): string {
 }
 
 function formatDateLabel(dateStr?: string | null): string {
-  if (!dateStr) return 'Active';
-  const dt = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return dateStr;
-  return dt.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    'Active',
+  );
 }
 
 function formatInr(amount?: string | number | null): string {
@@ -104,15 +110,23 @@ const SYNTHETIC_TRACK_DISPLAY_NAME = 'Kannur City Police 8-Lane Synthetic Athlet
 
 function formatHoldExpiryTimeIst(isoStr?: string | null): string | null {
   if (!isoStr) return null;
-  const dt = new Date(isoStr);
-  if (Number.isNaN(dt.getTime())) return null;
-  return dt.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    hourCycle: 'h23',
-    timeZone: 'Asia/Kolkata',
-  });
+  const formatted = formatIstTime(
+    isoStr,
+    {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    },
+    '',
+  );
+  return formatted || null;
+}
+
+function formatHoldRemainingCountdown(remainingMs: number): string {
+  const totalSecs = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = String(Math.floor(totalSecs / 60)).padStart(2, '0');
+  const secs = String(totalSecs % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
 }
 
 function getStatusPill(
@@ -120,40 +134,54 @@ function getStatusPill(
   holdExpiresAt?: string | null,
   hasSettlementReceipt?: boolean,
   bookingRefundsEnabled = true,
-): { label: string; classes: string } {
+  nowMs: number = Date.now(),
+): { label: string; classes: string; isHoldExpired: boolean } {
+  const holdMs = holdExpiresAt ? Date.parse(holdExpiresAt) : NaN;
+  const isHoldExpired = Boolean(
+    holdExpiresAt &&
+      !hasSettlementReceipt &&
+      (status === 'CANCELLED' ||
+        (status === 'PENDING_PAYMENT' && Number.isFinite(holdMs) && holdMs <= nowMs)),
+  );
+  if (isHoldExpired) {
+    return {
+      label: 'Hold Expired',
+      classes: 'bg-amber-50/90 border-amber-300 text-amber-900',
+      isHoldExpired: true,
+    };
+  }
   switch (status) {
     case 'CONFIRMED':
       return {
         label: 'Confirmed',
         classes: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+        isHoldExpired: false,
       };
     case 'PENDING_PAYMENT':
       return {
         label: 'Pending Payment',
         classes: 'bg-amber-50 border-amber-200 text-amber-800',
+        isHoldExpired: false,
       };
     case 'REFUNDED':
       if (!bookingRefundsEnabled) {
         return {
           label: 'Cancelled',
           classes: 'bg-slate-100 border-slate-200 text-slate-600',
+          isHoldExpired: false,
         };
       }
       return {
         label: 'Refunded',
         classes: 'bg-indigo-50 border-indigo-200 text-indigo-700',
+        isHoldExpired: false,
       };
     case 'CANCELLED':
     default:
-      if (holdExpiresAt && !hasSettlementReceipt) {
-        return {
-          label: 'Hold Expired',
-          classes: 'bg-slate-100 border-slate-200 text-slate-600',
-        };
-      }
       return {
         label: 'Cancelled',
         classes: 'bg-slate-100 border-slate-200 text-slate-600',
+        isHoldExpired: false,
       };
   }
 }
@@ -167,12 +195,15 @@ export default function MyBookingsPage() {
   const [memberships, setMemberships] = useState<ApiMembership[]>([]);
   const [payments, setPayments] = useState<ApiPaymentRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [selectedReceipt, setSelectedReceipt] = useState<BookingReceiptData | null>(null);
   const [verifyingPayment, setVerifyingPayment] = useState<boolean>(false);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ApiSlotBooking | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [holdNowMs, setHoldNowMs] = useState<number>(() => Date.now());
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -181,46 +212,107 @@ export default function MyBookingsPage() {
     }, 3800);
   }, []);
 
-  const loadData = useCallback(async () => {
-    if (!user) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const [bookRes, memRes, payRes] = await Promise.all([
-        bookingsApi.getMy().catch(() => ({ bookings: [] as ApiSlotBooking[] })),
-        membershipsApi.getMy().catch(() => ({ memberships: [] as ApiMembership[] })),
-        paymentsApi.getMy().catch(() => ({ payments: [] as ApiPaymentRecord[] })),
-      ]);
-      setBookings(bookRes.bookings);
-      setMemberships(memRes.memberships);
-      setPayments(payRes.payments);
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+  const userId = user?.id ?? null;
+
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!userId) {
+        setBookings([]);
+        setMemberships([]);
+        setPayments([]);
+        setLoading(false);
+        return;
+      }
+      if (!options?.silent) {
+        setLoading(true);
+      }
+      try {
+        const [bookResult, memResult, payResult] = await Promise.allSettled([
+          bookingsApi.getMy(),
+          membershipsApi.getMy(),
+          paymentsApi.getMy(),
+        ]);
+
+        const errors: string[] = [];
+        if (bookResult.status === 'fulfilled') {
+          setBookings(bookResult.value.bookings);
+        } else {
+          errors.push(
+            bookResult.reason instanceof ApiError
+              ? bookResult.reason.message
+              : 'Unable to load your bookings right now.',
+          );
+        }
+
+        if (memResult.status === 'fulfilled') {
+          setMemberships(memResult.value.memberships);
+        } else if (!options?.silent) {
+          errors.push(
+            memResult.reason instanceof ApiError
+              ? memResult.reason.message
+              : 'Unable to load your memberships right now.',
+          );
+        }
+
+        if (payResult.status === 'fulfilled') {
+          setPayments(payResult.value.payments);
+        } else if (!options?.silent) {
+          errors.push(
+            payResult.reason instanceof ApiError
+              ? payResult.reason.message
+              : 'Unable to load your payment receipts right now.',
+          );
+        }
+
+        if (errors.length > 0) {
+          if (!options?.silent || bookResult.status === 'rejected') {
+            setLoadError(errors[0]);
+          }
+        } else {
+          setLoadError(null);
+        }
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [userId],
+  );
 
   useEffect(() => {
+    if (authLoading) return;
     loadData();
-  }, [loadData]);
+  }, [authLoading, loadData]);
 
-  // Refresh automatically when an active 10-minute payment hold expires while viewing My Bookings
+  // 1-second ticking countdown for active PENDING_PAYMENT holds + silent refresh on expiry
   useEffect(() => {
     const activeHoldExpiries = bookings
       .filter((b) => b.status === 'PENDING_PAYMENT' && Boolean(b.holdExpiresAt))
       .map((b) => new Date(b.holdExpiresAt!).getTime())
       .filter((ms) => Number.isFinite(ms));
 
-    if (activeHoldExpiries.length === 0) return;
+    if (activeHoldExpiries.length === 0) return undefined;
+
+    const now = Date.now();
+    setHoldNowMs(now);
+    const hasFutureHold = activeHoldExpiries.some((ms) => ms > now);
+    const tickIntervalId = hasFutureHold
+      ? window.setInterval(() => {
+          setHoldNowMs(Date.now());
+        }, 1000)
+      : undefined;
 
     const earliestExpiryMs = Math.min(...activeHoldExpiries);
-    const delayMs = Math.max(1000, earliestExpiryMs - Date.now() + 500);
-    const timerId = window.setTimeout(() => {
-      void loadData();
+    const delayMs = Math.max(1000, earliestExpiryMs - now + 500);
+    const refreshTimerId = window.setTimeout(() => {
+      void loadData({ silent: true });
     }, Math.min(delayMs, 60_000));
 
-    return () => window.clearTimeout(timerId);
+    return () => {
+      if (tickIntervalId !== undefined) window.clearInterval(tickIntervalId);
+      window.clearTimeout(refreshTimerId);
+    };
   }, [bookings, loadData]);
 
   const handleCloseReceipt = useCallback(() => {
@@ -246,7 +338,20 @@ export default function MyBookingsPage() {
       const payment = findLinkedPayment(booking.id);
       const userCategory: 'PUBLIC' | 'GOVT_PERSONNEL' =
         booking.user_category ??
-        (user?.role === 'GOVT_PERSONNEL' ? 'GOVT_PERSONNEL' : 'PUBLIC');
+        (isVerifiedGovtUser(user) ? 'GOVT_PERSONNEL' : 'PUBLIC');
+      const paymentStatus = booking.receipt?.status ?? payment?.status ?? null;
+      const hasSettledPayment =
+        paymentStatus === 'SETTLED' ||
+        paymentStatus === 'REFUNDED' ||
+        booking.status === 'CONFIRMED' ||
+        booking.status === 'REFUNDED';
+      const isHoldExpired = Boolean(
+        booking.holdExpiresAt &&
+          !hasSettledPayment &&
+          (booking.status === 'CANCELLED' ||
+            (booking.status === 'PENDING_PAYMENT' &&
+              Date.parse(booking.holdExpiresAt) <= Date.now())),
+      );
       const totalNum = Number(payment?.total_amount ?? booking.total_amount ?? 0);
       const taxable = Number(
         payment?.base_amount ?? booking.fee_breakdown?.base_amount ?? totalNum,
@@ -267,10 +372,15 @@ export default function MyBookingsPage() {
         : null;
 
       return {
+        ownerUserId: user?.id,
         bookingId: booking.id,
         bookingReference: booking.booking_code,
         receiptNo: booking.receipt?.receipt_no ?? payment?.receipt_no ?? null,
         status: booking.status,
+        paymentStatus,
+        hasSettledPayment,
+        isHoldExpired,
+        holdExpiresAt: booking.holdExpiresAt ?? null,
         venueName: isTrackCheckIn
           ? SYNTHETIC_TRACK_DISPLAY_NAME
           : (booking.facility?.name ?? 'Kannur City Police Sports Facility'),
@@ -293,7 +403,9 @@ export default function MyBookingsPage() {
         memberName: user?.full_name ?? 'Member',
         memberUsername: user?.username,
         userCategory,
-        paymentMode: booking.receipt?.payment_mode ?? payment?.payment_mode ?? null,
+        paymentMode: hasSettledPayment
+          ? (booking.receipt?.payment_mode ?? payment?.payment_mode ?? null)
+          : null,
         paidAt: booking.receipt?.paid_at ?? payment?.created_at ?? booking.created_at,
         gatewayProvider:
           booking.receipt?.gatewayProvider ?? payment?.gatewayProvider ?? null,
@@ -407,14 +519,45 @@ export default function MyBookingsPage() {
     }
   };
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  useEffect(() => {
+    if (!cancelTarget) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && busyBookingId !== cancelTarget.id) {
+        event.preventDefault();
+        setCancelTarget(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [cancelTarget, busyBookingId]);
+
+  const handleConfirmCancel = async () => {
+    if (!cancelTarget) return;
+    const target = cancelTarget;
+    try {
+      await handleCancelBooking(target);
+    } finally {
+      setCancelTarget(null);
+    }
+  };
+
+  const { todayIso, nowMinutes } = getIstNowParts();
 
   const filteredBookings = useMemo(() => {
     return bookings.filter((b) => {
       if (activeTab === 'UPCOMING') {
+        const bookingDate = b.booking_date_formatted;
+        const endMins = resolveBookingEndMinutes(b.start_time_formatted, b.end_time_formatted);
+        const isUpcomingInIst =
+          bookingDate > todayIso || (bookingDate === todayIso && endMins > nowMinutes);
         return (
           (b.status === 'CONFIRMED' || b.status === 'PENDING_PAYMENT') &&
-          b.booking_date_formatted >= todayIso
+          isUpcomingInIst
         );
       }
       if (activeTab === 'CONFIRMED') return b.status === 'CONFIRMED';
@@ -422,7 +565,7 @@ export default function MyBookingsPage() {
       if (activeTab === 'CANCELLED') return b.status === 'CANCELLED' || b.status === 'REFUNDED';
       return true;
     });
-  }, [bookings, activeTab, todayIso]);
+  }, [bookings, activeTab, todayIso, nowMinutes]);
 
   const totalPages = Math.max(1, Math.ceil(filteredBookings.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -432,7 +575,7 @@ export default function MyBookingsPage() {
   );
 
   const activeTrackPass = useMemo(
-    () => memberships.find((m) => m.status === 'ACTIVE') ?? null,
+    () => memberships.find((m) => isTrackPassEffectivelyActive(m)) ?? null,
     [memberships],
   );
 
@@ -506,9 +649,27 @@ export default function MyBookingsPage() {
         <MemberActivityInsights
           bookings={bookings}
           memberships={memberships}
-          userRole={user?.role}
+          userRole={
+            isVerifiedGovtUser(user)
+              ? 'GOVT_PERSONNEL'
+              : user?.role === 'GOVT_PERSONNEL'
+                ? 'PUBLIC'
+                : user?.role
+          }
           loading={loading}
         />
+
+        {loadError && (
+          <PortalErrorState
+            variant="banner"
+            tone="error"
+            description={loadError}
+            onRetry={() => {
+              void loadData();
+            }}
+            retryLabel={t('Try Again')}
+          />
+        )}
 
         {/* Active Synthetic Athletic Track Membership Progress Bar (if any) */}
         {activeTrackPass && (
@@ -516,35 +677,41 @@ export default function MyBookingsPage() {
         )}
 
         {/* Filter Tabs (single swipeable row on mobile, wrapping on sm+) */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:flex-wrap">
-          {(
-            [
-              { id: 'ALL', label: t('All Bookings') },
-              { id: 'UPCOMING', label: t('Upcoming') },
-              { id: 'CONFIRMED', label: t('Confirmed') },
-              { id: 'PENDING_PAYMENT', label: t('Pending Payment') },
-              { id: 'CANCELLED', label: t('Cancelled') },
-            ] as const
-          ).map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  setCurrentPage(1);
-                }}
-                className={`h-9 px-4 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-[#165DF5] text-white shadow-[0_6px_16px_rgba(22,93,245,0.28)]'
-                    : 'bg-white/80 border border-slate-200/90 text-[#475569] hover:text-[#0F172A] hover:bg-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="relative">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:flex-wrap">
+            {(
+              [
+                { id: 'ALL', label: t('All Bookings') },
+                { id: 'UPCOMING', label: t('Upcoming') },
+                { id: 'CONFIRMED', label: t('Confirmed') },
+                { id: 'PENDING_PAYMENT', label: t('Pending Payment') },
+                { id: 'CANCELLED', label: t('Cancelled') },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setCurrentPage(1);
+                  }}
+                  className={`h-10 sm:h-9 px-4 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-[#165DF5] text-white shadow-[0_6px_16px_rgba(22,93,245,0.28)]'
+                      : 'bg-white/80 border border-slate-200/90 text-[#475569] hover:text-[#0F172A] hover:bg-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="sm:hidden pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[#F7F9FC] to-transparent"
+          />
         </div>
 
         {/* Bookings List */}
@@ -590,33 +757,43 @@ export default function MyBookingsPage() {
                 booking.receipt?.refundedAmount ?? linkedPayment?.refundedAmount ?? null;
               const effectiveReceiptStatus =
                 booking.receipt?.status ?? linkedPayment?.status ?? null;
-              const hasSettledPayment = Boolean(
+              const hasSettledPayment =
                 effectiveReceiptStatus === 'SETTLED' ||
-                  effectiveReceiptStatus === 'REFUNDED' ||
-                  (Boolean(effectiveGatewayPaymentId) &&
-                    normalizeRefundStatus(effectiveRefundStatus) !== 'NONE'),
-              );
+                effectiveReceiptStatus === 'REFUNDED' ||
+                booking.status === 'CONFIRMED' ||
+                booking.status === 'REFUNDED';
               const rawPaidNum = Number(booking.total_paid ?? 0);
               const resolvedTotalPaid =
-                Number.isFinite(rawPaidNum) && rawPaidNum > 0
+                hasSettledPayment && Number.isFinite(rawPaidNum) && rawPaidNum > 0
                   ? rawPaidNum
                   : hasSettledPayment
                     ? Number(booking.pricing_breakdown?.final_total_paid ?? booking.total_amount ?? 0)
                     : 0;
-              const showTotalPayable =
-                booking.status === 'PENDING_PAYMENT' ||
-                ((booking.status === 'CANCELLED' || booking.status === 'REFUNDED') &&
-                  resolvedTotalPaid === 0);
+              const showTotalPayable = !hasSettledPayment || resolvedTotalPaid === 0;
 
               const pill = getStatusPill(
                 booking.status,
                 booking.holdExpiresAt,
                 hasSettledPayment,
                 bookingRefundsEnabled,
+                holdNowMs,
               );
               const holdExpiryTimeLabel =
                 booking.status === 'PENDING_PAYMENT'
                   ? formatHoldExpiryTimeIst(booking.holdExpiresAt)
+                  : null;
+              const holdExpiryMs =
+                booking.status === 'PENDING_PAYMENT' && booking.holdExpiresAt
+                  ? Date.parse(booking.holdExpiresAt)
+                  : Number.NaN;
+              const remainingHoldMs = Number.isFinite(holdExpiryMs)
+                ? Math.max(0, holdExpiryMs - holdNowMs)
+                : 0;
+              const holdCountdownLabel =
+                booking.status === 'PENDING_PAYMENT' &&
+                !pill.isHoldExpired &&
+                remainingHoldMs > 0
+                  ? `${formatHoldRemainingCountdown(remainingHoldMs)} left · IST`
                   : null;
               const isBusy = busyBookingId === booking.id;
               const isTrackCheckIn = booking.activity_mode === 'TRACK_CHECKIN';
@@ -633,12 +810,18 @@ export default function MyBookingsPage() {
                 ? SYNTHETIC_TRACK_DISPLAY_NAME
                 : (booking.facility?.name ?? 'Sports Facility');
               const bookAgainTo = isTrackCheckIn
-                ? '/bookings?venue=FOOTBALL_GROUND&mode=WALKING_TRACK'
-                : `/bookings?venue=${encodeURIComponent(
-                    booking.facility?.code ?? 'POLICE_TURF',
-                  )}&partition=${encodeURIComponent(
-                    booking.court_partition,
-                  )}&preferredTime=${encodeURIComponent(booking.start_time_formatted)}`;
+                ? '/bookings?facility=FOOTBALL_GROUND&mode=TRACK_CHECKIN'
+                : booking.activity_mode === 'ATHLETIC_MEET'
+                  ? '/bookings?facility=FOOTBALL_GROUND&mode=ATHLETIC_MEET'
+                  : booking.activity_mode === 'TOURNAMENT_HIRE'
+                    ? '/bookings?facility=BADMINTON_COURT&mode=TOURNAMENT_HIRE'
+                    : `/bookings?facility=${encodeURIComponent(
+                        booking.facility?.code ?? 'POLICE_TURF',
+                      )}&mode=${encodeURIComponent(
+                        booking.activity_mode ?? 'REGULAR',
+                      )}&partition=${encodeURIComponent(
+                        booking.court_partition,
+                      )}&preferredTime=${encodeURIComponent(booking.start_time_formatted)}`;
 
               return (
                 <div
@@ -655,14 +838,26 @@ export default function MyBookingsPage() {
                       >
                         {pill.label}
                       </span>
-                      {holdExpiryTimeLabel && (
+                      {holdCountdownLabel ? (
                         <span
-                          title={`Hold expires at ${holdExpiryTimeLabel} IST`}
+                          title={holdExpiryTimeLabel ? `Hold expires at ${holdExpiryTimeLabel} IST` : undefined}
                           className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50/90 border border-amber-200/80 text-amber-800 text-[11px] font-semibold tabular-nums"
                         >
                           <Clock className="w-3 h-3 text-amber-600 shrink-0" />
-                          {`Hold expires at ${holdExpiryTimeLabel}`}
+                          {holdCountdownLabel}
+                          {holdExpiryTimeLabel ? ` (${holdExpiryTimeLabel} IST)` : ''}
                         </span>
+                      ) : (
+                        holdExpiryTimeLabel &&
+                        !pill.isHoldExpired && (
+                          <span
+                            title={`Hold expires at ${holdExpiryTimeLabel} IST`}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50/90 border border-amber-200/80 text-amber-800 text-[11px] font-semibold tabular-nums"
+                          >
+                            <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                            {`Hold expires at ${holdExpiryTimeLabel} IST`}
+                          </span>
+                        )
                       )}
                       {concession > 0 && !isTrackCheckIn && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
@@ -673,11 +868,11 @@ export default function MyBookingsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                      <h3 className="font-display text-[17.5px] font-bold text-[#0F172A] flex items-center gap-2">
+                      <h3 className="font-display text-[17.5px] font-bold text-[#0F172A] flex items-start gap-2">
                         {isTrackCheckIn ? (
-                          <Footprints className="w-4 h-4 text-sky-600 shrink-0" />
+                          <Footprints className="w-4 h-4 text-sky-600 shrink-0 mt-1" />
                         ) : (
-                          <Building2 className="w-4 h-4 text-[#165DF5] shrink-0" />
+                          <Building2 className="w-4 h-4 text-[#165DF5] shrink-0 mt-1" />
                         )}
                         <span>{displayVenueTitle}</span>
                       </h3>
@@ -735,7 +930,7 @@ export default function MyBookingsPage() {
 
                   {/* Right Side: Fee & Actions */}
                   <div className="w-full lg:w-auto flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-200/75 shrink-0">
-                    <div className="lg:text-right">
+                    <div className="lg:text-right shrink-0">
                       {isTrackCheckIn ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[12.5px] font-bold">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -745,10 +940,14 @@ export default function MyBookingsPage() {
                         <>
                           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B]">
                             {showTotalPayable
-                              ? t('Total Payable')
+                              ? booking.status === 'CANCELLED' ||
+                                booking.status === 'REFUNDED' ||
+                                pill.isHoldExpired
+                                ? t('Unpaid Total')
+                                : t('Total Payable')
                               : t('Total Paid')}
                           </span>
-                          <p className="font-display text-[21px] font-extrabold text-[#165DF5] tabular-nums leading-tight">
+                          <p className="font-display text-[21px] font-extrabold text-[#165DF5] tabular-nums leading-tight whitespace-nowrap">
                             {formatInr(
                               booking.pricing_breakdown?.final_total_paid ?? booking.total_amount,
                             )}
@@ -758,12 +957,12 @@ export default function MyBookingsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {booking.status === 'PENDING_PAYMENT' && (
+                      {booking.status === 'PENDING_PAYMENT' && !pill.isHoldExpired && (
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleSettlePending(booking)}
-                          className="btn-primary !h-9 px-3.5 text-[12.5px] inline-flex items-center gap-1.5"
+                          className="btn-primary !h-10 sm:!h-9 px-3.5 text-[12.5px] inline-flex items-center gap-1.5"
                         >
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -777,7 +976,7 @@ export default function MyBookingsPage() {
                       {booking.status === 'CONFIRMED' && (isTrackCheckIn || booking.facility?.code) && (
                         <Link
                           to={bookAgainTo}
-                          className="h-9 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/90 hover:border-[#165DF5]/45 text-[#334155] hover:text-[#165DF5] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
+                          className="h-10 sm:h-9 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/90 hover:border-[#165DF5]/45 text-[#334155] hover:text-[#165DF5] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>{t('Book Again')}</span>
@@ -787,7 +986,7 @@ export default function MyBookingsPage() {
                       <button
                         type="button"
                         onClick={() => setSelectedReceipt(toReceiptData(booking))}
-                        className="h-9 px-3.5 rounded-xl bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
+                        className="h-10 sm:h-9 px-3.5 rounded-xl bg-[#165DF5]/10 hover:bg-[#165DF5]/15 text-[#0F50DC] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition"
                       >
                         <ReceiptText className="w-3.5 h-3.5" />
                         <span>{t('View Receipt')}</span>
@@ -796,19 +995,19 @@ export default function MyBookingsPage() {
                       <Link
                         to={`/bookings/ticket?code=${encodeURIComponent(booking.booking_code)}`}
                         aria-label="Open full receipt page"
-                        className="h-9 w-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#475569] inline-flex items-center justify-center transition"
+                        className="h-10 w-10 sm:h-9 sm:w-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#475569] inline-flex items-center justify-center transition"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </Link>
 
                       {(bookingRefundsEnabled
                         ? booking.can_cancel
-                        : booking.status === 'PENDING_PAYMENT') && (
+                        : booking.status === 'PENDING_PAYMENT' && !pill.isHoldExpired) && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleCancelBooking(booking)}
-                          className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-700 text-[12.5px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50"
+                          onClick={() => setCancelTarget(booking)}
+                          className="h-10 sm:h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-700 text-[12.5px] font-semibold inline-flex items-center gap-1 transition disabled:opacity-50"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>{t('Cancel')}</span>
@@ -840,11 +1039,120 @@ export default function MyBookingsPage() {
         onActionToast={showToast}
       />
 
+      {/* Cancel Booking Confirmation Modal */}
+      {cancelTarget &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-booking-modal-title"
+            className="print:hidden fixed inset-0 z-[105] flex items-center justify-center p-4"
+          >
+            <div
+              aria-hidden="true"
+              onClick={() => {
+                if (busyBookingId !== cancelTarget.id) setCancelTarget(null);
+              }}
+              className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm"
+            />
+            <div className="relative z-10 w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-[24px] bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-[0_24px_64px_-16px_rgba(15,23,42,0.28)] p-5 sm:p-6 flex flex-col gap-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="cancel-booking-modal-title"
+                      className="font-display text-[18px] font-bold text-[#0F172A] leading-tight"
+                    >
+                      {cancelTarget.status === 'PENDING_PAYMENT'
+                        ? t('Cancel Payment Hold?')
+                        : t('Cancel Confirmed Booking?')}
+                    </h2>
+                    <p className="text-[12.5px] text-[#64748B] mt-1 leading-snug">
+                      {cancelTarget.status === 'PENDING_PAYMENT'
+                        ? t('Your held slot will be released immediately for public booking.')
+                        : bookingRefundsEnabled
+                          ? t('Your eligible policy refund will be calculated and initiated automatically.')
+                          : t('This action cannot be undone once confirmed.')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close confirmation dialog"
+                  disabled={busyBookingId === cancelTarget.id}
+                  onClick={() => setCancelTarget(null)}
+                  className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200/80 text-[#475569] flex items-center justify-center shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 flex flex-col gap-1.5 text-[13px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[12px] font-bold text-[#0F172A] px-2 py-0.5 rounded bg-white border border-slate-200">
+                    {cancelTarget.booking_code}
+                  </span>
+                  <span className="text-[12px] font-semibold text-[#64748B] tabular-nums">
+                    {formatDateLabel(cancelTarget.booking_date_formatted)}
+                  </span>
+                </div>
+                <p className="font-display font-bold text-[#0F172A] mt-0.5">
+                  {cancelTarget.activity_mode === 'TRACK_CHECKIN'
+                    ? SYNTHETIC_TRACK_DISPLAY_NAME
+                    : (cancelTarget.facility?.name ?? 'Sports Facility')}
+                </p>
+                <p className="text-[12.5px] text-[#475569] tabular-nums">
+                  {formatTime12h(cancelTarget.start_time_formatted)} –{' '}
+                  {formatTime12h(cancelTarget.end_time_formatted)}
+                </p>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={busyBookingId === cancelTarget.id}
+                  onClick={() => setCancelTarget(null)}
+                  className="btn-glass !h-11 px-5 text-[13.5px] font-semibold disabled:opacity-50"
+                >
+                  {t('Keep Booking')}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyBookingId === cancelTarget.id}
+                  onClick={handleConfirmCancel}
+                  className="!h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-60"
+                >
+                  {busyBookingId === cancelTarget.id ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{t('Cancelling...')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span>{t('Confirm Cancellation')}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
       {/* Portal Toast (renders above both page content and open receipt drawer) */}
       {toastMessage &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="print:hidden fixed bottom-5 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-[110] bookings-toast-enter">
+          <div
+            className={`print:hidden fixed ${
+              selectedReceipt ? 'bottom-[136px] sm:bottom-6' : 'bottom-5 sm:bottom-6'
+            } left-4 right-4 sm:left-auto sm:right-6 z-[110] bookings-toast-enter`}
+          >
             <div className="flex items-center gap-2.5 px-4 py-3 rounded-[14px] bg-[#0F172A] text-white border border-white/10 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.45)] sm:max-w-md">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               <span className="text-[13px] font-medium leading-snug">{toastMessage}</span>

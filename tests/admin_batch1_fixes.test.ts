@@ -45,6 +45,15 @@ function getFutureDateStr(daysFromNow: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function getNonFridayFutureDateStr(daysFromNow: number): string {
+  const dt = new Date(`${getTodayIstDateStr()}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + daysFromNow);
+  if (dt.getUTCDay() === 5) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  return dt.toISOString().slice(0, 10);
+}
+
 describe('Admin Portal Batch 1 Backend Fixes & Coverage', () => {
   beforeEach(() => {
     delete process.env.ENABLE_BOOKING_REFUNDS;
@@ -486,7 +495,7 @@ describe('Admin Portal Batch 1 Backend Fixes & Coverage', () => {
       const priya = await activeDb.user.findUnique({ where: { username: 'priya_mohan' } });
       expect(turfFac && footballFac && priya).toBeTruthy();
 
-      const targetDateStr = getFutureDateStr(5);
+      const targetDateStr = getNonFridayFutureDateStr(5);
       const targetDateObj = parseDateOnly(targetDateStr);
 
       // Find recurring slot on POLICE_TURF for 11:00-12:00

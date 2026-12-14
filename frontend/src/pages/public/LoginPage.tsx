@@ -1,12 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Info, Loader2, User } from 'lucide-react';
 import { ApiError } from '@/api/client';
 import { AuthCardShell } from '@/components/home/AuthCardShell';
 import { PasswordInput } from '@/components/home/PasswordInput';
 import { getRoleRedirectPath, useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { authMockCredentials, authPageContent } from '@/data/mockData';
+import { authPageContent } from '@/data/mockData';
 import '@/styles/home.css';
 
 interface LoginLocationState {
@@ -21,19 +21,14 @@ interface LoginLocationState {
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const { login, sessionExpiredMessage, clearSessionExpiredMessage } = useAuth();
+  const { user, loading: authLoading, login, sessionExpiredMessage, clearSessionExpiredMessage } =
+    useAuth();
   const { t } = useLanguage();
-  const initialErrorMode = searchParams.get('state') === 'error';
   const routeState = (location.state as LoginLocationState | null) ?? null;
 
-  const [identifier, setIdentifier] = useState(
-    initialErrorMode ? authMockCredentials.invalidDemoUsername : ''
-  );
-  const [password, setPassword] = useState(
-    initialErrorMode ? authMockCredentials.invalidDemoPassword : ''
-  );
-  const [hasError, setHasError] = useState(initialErrorMode);
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState(authPageContent.signInErrorMessage);
   const [sessionNotice, setSessionNotice] = useState<string | null>(
     routeState?.sessionExpiredMessage ?? sessionExpiredMessage ?? null
@@ -61,6 +56,21 @@ export default function LoginPage() {
     setShaking(false);
     window.requestAnimationFrame(() => setShaking(true));
   };
+
+  if (!authLoading && user && !isSubmitting) {
+    const requestedFrom = routeState?.from;
+    const canReturnToRequested =
+      Boolean(requestedFrom) &&
+      requestedFrom !== '/login' &&
+      requestedFrom !== '/register' &&
+      (!requestedFrom!.startsWith('/admin') || user.role === 'STAFF_ADMIN');
+    return (
+      <Navigate
+        to={canReturnToRequested ? requestedFrom! : getRoleRedirectPath(user.role)}
+        replace
+      />
+    );
+  }
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

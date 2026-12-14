@@ -8,7 +8,7 @@ import { env, parseCorsAllowedOrigins, parseTrustProxy } from './config/env';
 import { isUsingInMemoryDb, prisma } from './config/database';
 import { enforceComplianceConstraints } from './middleware/validate.middleware';
 import { globalErrorHandler, notFoundHandler } from './middleware/error.middleware';
-import { generalApiLimiter } from './middleware/rateLimit';
+import { generalApiLimiter, webhookLimiter } from './middleware/rateLimit';
 import { AppError } from './utils/AppError';
 import authRouter from './modules/auth/auth.routes';
 import usersRouter from './modules/users/users.routes';
@@ -42,11 +42,18 @@ app.use(
         baseUri: ["'self'"],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
-        imgSrc: ["'self'", 'data:', 'blob:'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://*.basemaps.cartocdn.com'],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
-        scriptSrc: ["'self'"],
-        connectSrc: ["'self'"],
+        scriptSrc: ["'self'", 'https://checkout.razorpay.com'],
+        frameSrc: ["'self'", 'https://api.razorpay.com', 'https://checkout.razorpay.com'],
+        connectSrc: [
+          "'self'",
+          'https://api.razorpay.com',
+          'https://lumberjack.razorpay.com',
+          'https://*.basemaps.cartocdn.com',
+        ],
+        workerSrc: ["'self'", 'blob:'],
         upgradeInsecureRequests: null,
       },
     },
@@ -91,6 +98,7 @@ app.use(
 //     so raw request bytes are preserved for X-Razorpay-Signature HMAC verification)
 app.post(
   '/api/payments/razorpay/webhook',
+  webhookLimiter,
   express.raw({ type: 'application/json', limit: '256kb' }),
   PaymentsController.handleRazorpayWebhook
 );

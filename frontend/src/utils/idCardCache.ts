@@ -1,7 +1,7 @@
 import { membershipsApi, type ApiMembership } from '@/api/client';
 import type { RenderedMemberIdCardAssets } from '@/utils/idCardCanvas';
 
-export const ID_CARD_TEMPLATE_VERSION = 'v7' as const;
+export const ID_CARD_TEMPLATE_VERSION = 'v8' as const;
 
 interface CachedMembershipsEntry {
   userId: string;
@@ -19,6 +19,8 @@ export function buildMemberIdCardAssetCacheKey(params: {
   membershipId: string;
   fullName: string;
   passCode: string;
+  planName?: string | null;
+  durationMonths?: number | null;
   sessionSlot: string;
   renewalStatus: string | null | undefined;
   daysRemaining: number | null | undefined;
@@ -35,6 +37,8 @@ export function buildMemberIdCardAssetCacheKey(params: {
     params.membershipId,
     params.fullName.trim(),
     params.passCode,
+    params.planName ?? 'PLAN',
+    params.durationMonths ?? 'NA',
     params.sessionSlot,
     params.renewalStatus ?? 'NONE',
     params.daysRemaining ?? 'NA',

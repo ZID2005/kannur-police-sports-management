@@ -71,6 +71,20 @@
   box-shadow: 0 0 0 3.5px rgba(220, 38, 38, 0.12) !important;
 }
 
+input[type="date"].membership-input {
+  min-width: 0;
+  max-width: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+@media (max-width: 639px) {
+  .membership-input,
+  .membership-textarea {
+    font-size: 16px;
+  }
+}
+
 /* Masked headline reveal */
 .membership-text-mask {
   display: inline-block;

@@ -15,7 +15,7 @@ export default function CancellationPolicyPage() {
   const { t } = useLanguage();
 
   return (
-    <div className="min-h-screen px-4 sm:px-6 lg:px-10 pt-24 pb-16 max-w-4xl mx-auto">
+    <div className="w-full px-4 sm:px-6 lg:px-10 pt-5 md:pt-8 pb-12 max-w-4xl mx-auto">
       <div className="mb-6">
         <Link
           to="/bookings"
@@ -43,7 +43,7 @@ export default function CancellationPolicyPage() {
           </p>
         </div>
 
-        <div className="p-6 sm:p-8 flex flex-col gap-5">
+        <div className="p-4 sm:p-8 flex flex-col gap-5">
           {!bookingRefundsEnabled ? (
             <>
               <div className="rounded-2xl bg-amber-50/90 border border-amber-200 px-4 py-3.5 flex items-start gap-3">
@@ -158,14 +158,24 @@ export default function CancellationPolicyPage() {
 
           <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
             <span className="text-[12.5px] text-[#64748B]">
-              {t('Sports Complex Office Desk: 0497-2763333 · Kannur City Police')}
+              {t('Sports Complex Office Desk:')}{' '}
+              <a
+                href="tel:04972763333"
+                className="font-semibold text-[#165DF5] hover:underline tabular-nums"
+              >
+                0497-2763333
+              </a>{' '}
+              · {t('Kannur City Police')}
             </span>
-            <div className="flex items-center gap-4 text-[13px] font-semibold">
-              <Link to="/bookings" className="text-[#165DF5] hover:underline">
-                {t('Book a Slot')}
+            <div className="flex flex-wrap items-center gap-4 text-[13px] font-semibold">
+              <Link to="/privacy-policy" className="text-[#165DF5] hover:underline">
+                {t('Privacy Policy')}
               </Link>
-              <Link to="/my-bookings" className="text-[#334155] hover:text-[#165DF5]">
-                {t('My Bookings')}
+              <Link to="/terms" className="text-[#334155] hover:text-[#165DF5]">
+                {t('Terms & Conditions')}
+              </Link>
+              <Link to="/bookings" className="text-[#334155] hover:text-[#165DF5]">
+                {t('Book a Slot')}
               </Link>
             </div>
           </div>

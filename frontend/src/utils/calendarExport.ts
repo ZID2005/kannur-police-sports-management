@@ -2,6 +2,7 @@
  * Zero-dependency client-side RFC 5545 (.ics) calendar export utility.
  * Formats Kannur City Police Sports Complex bookings with Asia/Kolkata (IST) VTIMEZONE.
  */
+import { getTodayIstIso, shiftIstIsoDate } from './istDate';
 
 export const DEFAULT_SPORTS_COMPLEX_LOCATION = 'Kannur City Police Sports Complex';
 
@@ -125,12 +126,12 @@ function resolveDateIso(input: CalendarBookingInput): string {
     }
     const parsed = new Date(input.dateLabel);
     if (!Number.isNaN(parsed.getTime())) {
-      return parsed.toISOString().slice(0, 10);
+      return getTodayIstIso(parsed);
     }
   }
 
   const now = input.dtStamp ?? new Date();
-  return now.toISOString().slice(0, 10);
+  return getTodayIstIso(now);
 }
 
 function resolveTimeRange(input: CalendarBookingInput): { start: string; end: string } {
@@ -165,9 +166,7 @@ function formatUtcStamp(date: Date): string {
 }
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
-  const dt = new Date(`${isoDate}T00:00:00.000Z`);
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
+  return shiftIstIsoDate(isoDate, days);
 }
 
 function formatLocalIcsDateTime(isoDate: string, hhmm: string): string {

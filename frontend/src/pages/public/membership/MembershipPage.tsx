@@ -7,10 +7,9 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
-  CheckCircle2,
+  Clock,
   CreditCard,
   Loader2,
-  ReceiptText,
   RefreshCw,
   ShieldCheck,
   Wrench,
@@ -22,7 +21,6 @@ import {
   membershipsApi,
   paymentsApi,
   type ApiFacility,
-  type ApiMemberOnlineRenewalResponse,
   type ApiMembership,
   type ApiPaymentRecord,
   type BackendGender,
@@ -37,6 +35,7 @@ import { MembershipRenewalAlertBanner } from '@/components/membership/Membership
 import { MembershipReviewStep } from '@/components/membership/MembershipReviewStep';
 import { MembershipStepperSidebar } from '@/components/membership/MembershipStepperSidebar';
 import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import {
   fetchAndCacheUserMemberships,
   getCachedUserMemberships,
@@ -52,20 +51,26 @@ import type {
   MembershipPricingSummary,
 } from '@/types/membership';
 import { computeClientGst, round2 } from '@/utils/gstCalc';
+import { formatIstDate } from '@/utils/istDate';
+import {
+  ACTIVATED_PASS_STORAGE_KEY,
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '@/utils/userAccess';
 import '@/styles/membership.css';
 
-export const ACTIVATED_PASS_STORAGE_KEY = 'kcp_activated_pass';
+export { ACTIVATED_PASS_STORAGE_KEY };
 
 function formatDateLabel(dateStr?: string | null): string {
-  if (!dateStr) return 'Active';
-  const dt = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return dateStr;
-  return dt.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    'Active',
+  );
 }
 
 function formatInrAmount(raw?: string | number | null): string {
@@ -85,6 +90,25 @@ function composeFullPresentAddress(
   return [presentAddress.trim(), cityLocality.trim(), pinCode.trim()]
     .filter(Boolean)
     .join(', ');
+}
+
+function formatPendingSessionDisplay(
+  membership: Pick<ApiMembership, 'session_slot' | 'session_window' | 'facility_code'> & {
+    facility?: { code?: string | null } | null;
+  },
+): string {
+  if (membership.session_slot?.trim()) {
+    return membership.session_slot.trim();
+  }
+  const facilityCode = membership.facility_code ?? membership.facility?.code;
+  if (facilityCode === 'BADMINTON_COURT') {
+    if (membership.session_window === 'MORNING') return 'Morning (05:00 AM – 11:00 AM)';
+    if (membership.session_window === 'EVENING') return 'Evening (05:30 PM – 10:00 PM)';
+    return 'Allotted Indoor Batch';
+  }
+  if (membership.session_window === 'MORNING') return 'Morning (05:30 AM – 09:00 AM)';
+  if (membership.session_window === 'EVENING') return 'Evening (06:00 PM – 09:00 PM)';
+  return 'Morning & Evening (05:30 AM – 09:00 AM & 06:00 PM – 09:00 PM)';
 }
 
 const INITIAL_FORM_DATA: MembershipOnboardingFormData = {
@@ -125,29 +149,49 @@ export default function MembershipPage() {
   const [errors, setErrors] = useState<MembershipOnboardingErrors>({});
   const [trackFacility, setTrackFacility] = useState<ApiFacility | null>(null);
   const [tariffLoading, setTariffLoading] = useState<boolean>(true);
+  const [facilitiesError, setFacilitiesError] = useState<string | null>(null);
   const [liveMembership, setLiveMembership] = useState<ApiMembership | null>(null);
   const [membershipLoading, setMembershipLoading] = useState<boolean>(() => Boolean(user));
+  const [membershipError, setMembershipError] = useState<string | null>(null);
   const [membershipPayments, setMembershipPayments] = useState<ApiPaymentRecord[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState<boolean>(false);
+  const [paymentsError, setPaymentsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [verifyingPayment, setVerifyingPayment] = useState<boolean>(false);
   const pendingActivatedMembershipIdRef = useRef<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [waiverPendingMessage, setWaiverPendingMessage] = useState<string | null>(null);
   const [renewModalOpen, setRenewModalOpen] = useState<boolean>(false);
   const [renewSubmitting, setRenewSubmitting] = useState<boolean>(false);
   const [renewError, setRenewError] = useState<string | null>(null);
-  const [renewSuccessBanner, setRenewSuccessBanner] = useState<{
-    passCode: string;
-    receiptNo: string;
-    newValidUntil: string;
-    totalPaid: string;
-  } | null>(null);
-  const [latestRenewalSettlement, setLatestRenewalSettlement] =
-    useState<ApiMemberOnlineRenewalResponse | null>(null);
+  const [checkingPendingStatus, setCheckingPendingStatus] = useState<boolean>(false);
   const prefilledUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingActivatedMembershipIdRef.current = null;
+  }, [user?.id]);
+
+  const loadTrackFacility = useCallback(async () => {
+    setTariffLoading(true);
+    try {
+      const res = await facilitiesApi.list();
+      const synthetic = res.facilities.find((f) => f.code === 'SYNTHETIC_TRACK') ?? null;
+      setTrackFacility(synthetic);
+      setFacilitiesError(null);
+    } catch (error) {
+      setFacilitiesError(
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to load Synthetic Track tariff details right now.',
+      );
+    } finally {
+      setTariffLoading(false);
+    }
+  }, []);
 
   // Load Synthetic Track facility & live tariff metadata
   useEffect(() => {
+    if (authLoading) return undefined;
     let active = true;
     setTariffLoading(true);
     facilitiesApi
@@ -156,33 +200,42 @@ export default function MembershipPage() {
         if (!active) return;
         const synthetic = res.facilities.find((f) => f.code === 'SYNTHETIC_TRACK') ?? null;
         setTrackFacility(synthetic);
+        setFacilitiesError(null);
       })
-      .catch(() => { })
+      .catch((error) => {
+        if (!active) return;
+        setFacilitiesError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load Synthetic Track tariff details right now.',
+        );
+      })
       .finally(() => {
         if (active) setTariffLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [user?.id, user?.role]);
+  }, [authLoading, user?.id, user?.role]);
 
   const loadMyLiveMembership = useCallback(async (): Promise<ApiMembership | null> => {
     const res = await membershipsApi.getMy();
     const current =
-      res.memberships.find(
-        (m) => m.status === 'ACTIVE' && m.renewal_status !== 'RENEWAL_NEEDED',
-      ) ??
+      res.memberships.find((m) => isTrackPassEffectivelyActive(m)) ??
+      res.memberships.find((m) => m.status === 'PENDING_APPROVAL') ??
       res.memberships.find(
         (m) => m.renewal_status === 'RENEWAL_NEEDED' || m.status === 'EXPIRED',
       ) ??
       res.memberships.find((m) => m.status === 'APPROVED_UNPAID') ??
       null;
     setLiveMembership(current);
+    setMembershipError(null);
     return current;
   }, []);
 
   const loadMyMembershipPayments = useCallback(async (): Promise<ApiPaymentRecord[]> => {
     setPaymentsLoading(true);
+    setPaymentsError(null);
     try {
       const res = await paymentsApi.getMy();
       const settledMembershipPayments = res.payments.filter(
@@ -190,25 +243,45 @@ export default function MembershipPage() {
       );
       setMembershipPayments(settledMembershipPayments);
       return settledMembershipPayments;
-    } catch {
+    } catch (error) {
+      setPaymentsError(
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to load your membership receipt history right now.',
+      );
       return [];
     } finally {
       setPaymentsLoading(false);
     }
   }, []);
 
-  // Pre-fill saved onboarding profile details whenever authenticated user loads
+  const retryMembershipPageLoad = useCallback(() => {
+    void loadTrackFacility();
+    if (user) {
+      setMembershipLoading(true);
+      loadMyLiveMembership()
+        .catch((error) => {
+          setMembershipError(
+            error instanceof ApiError
+              ? error.message
+              : 'Unable to load your track membership status right now.',
+          );
+        })
+        .finally(() => setMembershipLoading(false));
+      void loadMyMembershipPayments();
+    }
+  }, [loadTrackFacility, user, loadMyLiveMembership, loadMyMembershipPayments]);
+
+  // Pre-fill saved onboarding profile details whenever authenticated user profile changes
   useEffect(() => {
     if (!user) {
       prefilledUserIdRef.current = null;
-      setLiveMembership(null);
-      setMembershipLoading(false);
-      setMembershipPayments([]);
       return;
     }
 
     if (prefilledUserIdRef.current !== user.id) {
       prefilledUserIdRef.current = user.id;
+      setWaiverPendingMessage(null);
       const present = user.present_address ?? '';
       const locality = user.city_locality ?? '';
       const pin = user.pin_code ?? '';
@@ -237,6 +310,23 @@ export default function MembershipPage() {
         associationDetails: user.association_details ?? prev.associationDetails,
       }));
     }
+  }, [user]);
+
+  const userId = user?.id ?? null;
+
+  // Load membership status and receipts strictly once per signed-in user session
+  useEffect(() => {
+    if (authLoading) return undefined;
+    if (!userId) {
+      pendingActivatedMembershipIdRef.current = null;
+      setLiveMembership(null);
+      setMembershipLoading(false);
+      setMembershipError(null);
+      setMembershipPayments([]);
+      setPaymentsError(null);
+      setWaiverPendingMessage(null);
+      return undefined;
+    }
 
     let active = true;
     setMembershipLoading(true);
@@ -260,22 +350,30 @@ export default function MembershipPage() {
           associationDetails: prev.associationDetails || current.association_details || '',
         }));
       })
-      .catch(() => { })
+      .catch((error) => {
+        if (!active) return;
+        setMembershipError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load your track membership status right now.',
+        );
+      })
       .finally(() => {
         if (active) setMembershipLoading(false);
       });
 
-    loadMyMembershipPayments().catch(() => { });
+    void loadMyMembershipPayments();
 
     return () => {
       active = false;
     };
-  }, [user, loadMyLiveMembership, loadMyMembershipPayments]);
+  }, [authLoading, userId, loadMyLiveMembership, loadMyMembershipPayments]);
 
   const operationalStatus = trackFacility?.operational_status ?? 'ACTIVE';
   const isTrackUnavailable = operationalStatus !== 'ACTIVE';
   const monthlyCap = trackFacility?.monthly_member_cap ?? 300;
-  const isGovt = user?.role === 'GOVT_PERSONNEL';
+  const isStaffAdmin = user?.role === 'STAFF_ADMIN';
+  const isGovt = isVerifiedGovtUser(user);
 
   const sixMonthNet = useMemo(() => {
     const sixMo = trackFacility?.tariffs.find((tItem) => tItem.booking_type === 'SIX_MONTH_PASS');
@@ -529,6 +627,20 @@ export default function MembershipPage() {
           is_police_waiver: formData.isPoliceWaiver,
           ...onboardingPayload,
         });
+        if (
+          applied.membership.status === 'PENDING_APPROVAL' ||
+          applied.requires_admin_verification
+        ) {
+          pendingActivatedMembershipIdRef.current = null;
+          setLiveMembership(applied.membership);
+          setWaiverPendingMessage(
+            applied.message ??
+              t(
+                'Your Police Fee Waiver application is pending Sports Complex Admin verification. Access unlocks once approved.',
+              ),
+          );
+          return;
+        }
         membershipId = applied.membership.id;
         pendingActivatedMembershipIdRef.current = membershipId;
       }
@@ -561,15 +673,24 @@ export default function MembershipPage() {
       ]);
 
       try {
-        window.sessionStorage.setItem(ACTIVATED_PASS_STORAGE_KEY, JSON.stringify(settled));
+        window.sessionStorage.setItem(
+          ACTIVATED_PASS_STORAGE_KEY,
+          JSON.stringify({
+            ownerUserId: user.id,
+            ...settled,
+          }),
+        );
       } catch {
         // Ignore storage error
       }
 
+      const activatedMonths = settled.membership?.duration_months ?? formData.selectedMonths;
       navigate('/id-card', {
         state: {
           ...settled,
-          confirmationMessage: t('Membership activated! Your 6-month pass is now active.'),
+          confirmationMessage: t(
+            `Membership activated! Your ${activatedMonths}-month pass is now active.`,
+          ),
         },
       });
     } catch (error) {
@@ -626,19 +747,11 @@ export default function MembershipPage() {
           onVerifyingChange: setVerifyingPayment,
           verifyPayment: paymentsApi.verifyRazorpay,
         });
-        if (renewed.renewal && renewed.membership && renewed.payment && renewed.receipt) {
-          setLatestRenewalSettlement({
-            membership: renewed.membership,
-            payment: renewed.payment,
-            receipt: renewed.receipt,
-            renewal: renewed.renewal,
-          });
-        }
-
         try {
           window.sessionStorage.setItem(
             ACTIVATED_PASS_STORAGE_KEY,
             JSON.stringify({
+              ownerUserId: user?.id,
               payment: renewed.payment,
               receipt: renewed.receipt,
               membership: renewed.membership,
@@ -664,17 +777,14 @@ export default function MembershipPage() {
           renewed.membership?.end_date_formatted ??
           renewed.membership?.valid_until ??
           '';
-        const totalPaidDisplay =
-          renewed.renewal?.pricing_breakdown?.final_total_paid ??
-          renewed.payment?.total_amount ??
-          '0.00';
-        setRenewSuccessBanner({
-          passCode: renewed.renewal?.pass_code ?? liveMembership.pass_code,
-          receiptNo:
-            renewed.renewal?.payment_receipt_no ?? renewed.payment?.receipt_no ?? '',
-          newValidUntil: newValidUntilDisplay,
-          totalPaid: totalPaidDisplay,
-        });
+        const renewedPassCode = renewed.renewal?.pass_code ?? liveMembership.pass_code;
+        const renewedReceiptNo =
+          renewed.renewal?.payment_receipt_no ?? renewed.payment?.receipt_no ?? '';
+        const renewSuccessMessage = t(
+          `Membership renewed! ${renewedPassCode} is valid through ${formatDateLabel(newValidUntilDisplay)}${
+            renewedReceiptNo ? ` · Receipt ${renewedReceiptNo}` : ''
+          }.`,
+        );
 
         await Promise.all([
           loadMyLiveMembership().catch(() => null),
@@ -687,9 +797,7 @@ export default function MembershipPage() {
         navigate('/id-card', {
           state: {
             ...renewed,
-            confirmationMessage: t(
-              'Membership renewed! Your pass validity has been extended and is now active.',
-            ),
+            renewSuccessMessage,
           },
         });
         return true;
@@ -718,8 +826,21 @@ export default function MembershipPage() {
     ],
   );
 
-  const isActiveMemberView =
-    liveMembership?.status === 'ACTIVE' && liveMembership.renewal_status !== 'RENEWAL_NEEDED';
+  const isActiveMemberView = isTrackPassEffectivelyActive(liveMembership);
+  const isPendingApprovalView = liveMembership?.status === 'PENDING_APPROVAL';
+
+  const handleCheckPendingApprovalStatus = useCallback(async () => {
+    if (checkingPendingStatus) return;
+    setCheckingPendingStatus(true);
+    try {
+      await Promise.all([
+        loadMyLiveMembership().catch(() => null),
+        refreshUser().catch(() => null),
+      ]);
+    } finally {
+      setCheckingPendingStatus(false);
+    }
+  }, [checkingPendingStatus, loadMyLiveMembership, refreshUser]);
 
   useEffect(() => {
     if (isActiveMemberView || !renewModalOpen) return;
@@ -768,6 +889,18 @@ export default function MembershipPage() {
         </span>
       </div>
 
+      {/* Non-destructive API Load Error Banner */}
+      {(facilitiesError || membershipError) && (
+        <PortalErrorState
+          variant="banner"
+          tone="error"
+          description={facilitiesError ?? membershipError ?? undefined}
+          onRetry={retryMembershipPageLoad}
+          retryLabel={t('Try Again')}
+          className="!rounded-[20px] !px-5 !py-3.5"
+        />
+      )}
+
       {/* Operational Notice if Maintenance or Closed */}
       {isTrackUnavailable && (
         <div
@@ -795,48 +928,6 @@ export default function MembershipPage() {
         </div>
       )}
 
-      {/* Online Renewal Confirmation Banner */}
-      {renewSuccessBanner && (
-        <div
-          role="status"
-          className="rounded-[20px] bg-emerald-50 border border-emerald-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-emerald-950 shadow-sm"
-        >
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-            <div className="text-[13.5px]">
-              <p className="font-bold">
-                {t('Membership renewed online!')}
-              </p>
-              <p className="text-emerald-900/90 mt-0.5">
-                {renewSuccessBanner.passCode} ·{' '}
-                {t('Valid through')}{' '}
-                <strong>{formatDateLabel(renewSuccessBanner.newValidUntil)}</strong> · Receipt{' '}
-                <span className="font-mono font-semibold">{renewSuccessBanner.receiptNo}</span> (
-                {formatInrAmount(renewSuccessBanner.totalPaid)})
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-            <Link
-              to={`/membership/pass?receipt=${encodeURIComponent(renewSuccessBanner.receiptNo)}`}
-              state={latestRenewalSettlement ?? undefined}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[12.5px] font-semibold transition"
-            >
-              <ReceiptText className="w-3.5 h-3.5" />
-              <span>{t('View Receipt')}</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => setRenewSuccessBanner(null)}
-              aria-label="Dismiss renewal confirmation"
-              className="p-1.5 rounded-full text-emerald-800 hover:bg-emerald-100 transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Subscription Renewal Urgency Alert Banner (RENEWAL_NEEDED / EXPIRING_SOON — no trailing arrow on /membership) */}
       {liveMembership &&
         (liveMembership.renewal_status === 'RENEWAL_NEEDED' ||
@@ -848,8 +939,45 @@ export default function MembershipPage() {
           />
         )}
 
-      {/* Active Member Hub when user holds an active, non-expired pass */}
-      {isActiveMemberView && liveMembership ? (
+      {/* Staff Admin Notice vs Active Member Hub vs 3-Step Onboarding */}
+      {isStaffAdmin ? (
+        <section className="rounded-[26px] bg-white/95 backdrop-blur-2xl border border-indigo-200/85 p-6 sm:p-8 shadow-[0_18px_44px_-18px_rgba(15,23,42,0.1)] max-w-2xl mx-auto w-full flex flex-col items-start gap-4">
+          <div className="flex items-start gap-3.5">
+            <span className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </span>
+            <div>
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold uppercase tracking-[0.05em]">
+                {t('Staff Admin Account')}
+              </span>
+              <h1 className="font-display text-[22px] font-extrabold text-[#0F172A] mt-1.5">
+                {t('Track Memberships Are for Citizen & Officer Member Accounts')}
+              </h1>
+              <p className="text-[13.5px] text-[#475569] mt-1.5 leading-relaxed">
+                {t(
+                  'You are signed in as a Staff Admin. Track passes cannot be enrolled directly under an administrator account — review member applications, approve Police fee waivers, or issue counter passes from the Admin Console.',
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Link
+              to="/admin/memberships"
+              className="btn-primary !h-10 px-5 text-[13.5px] inline-flex items-center gap-2"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{t('Open Admin Console')}</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <Link
+              to="/"
+              className="btn-glass !h-10 px-4 text-[13.5px] inline-flex items-center gap-1.5"
+            >
+              <span>{t('Back to Home')}</span>
+            </Link>
+          </div>
+        </section>
+      ) : isActiveMemberView && liveMembership ? (
         <ActiveMemberHub
           user={user}
           membership={liveMembership}
@@ -858,6 +986,10 @@ export default function MembershipPage() {
           isTrackUnavailable={isTrackUnavailable}
           membershipPayments={membershipPayments}
           paymentsLoading={paymentsLoading}
+          paymentsError={paymentsError}
+          onRetryPayments={() => {
+            void loadMyMembershipPayments();
+          }}
           renewModalOpen={renewModalOpen}
           renewSubmitting={renewSubmitting}
           renewError={renewError}
@@ -865,6 +997,161 @@ export default function MembershipPage() {
           onCloseRenewModal={closeRenewalModal}
           onRenewOnline={handleConfirmOnlineRenewal}
         />
+      ) : isPendingApprovalView && liveMembership ? (
+        <section
+          aria-labelledby="membership-pending-approval-title"
+          className="rounded-[26px] bg-white/95 backdrop-blur-2xl border border-amber-200/90 shadow-[0_18px_46px_-20px_rgba(217,119,6,0.18)] overflow-hidden max-w-3xl mx-auto w-full membership-step-enter"
+        >
+          <div className="h-1.5 w-full bg-gradient-to-r from-amber-500 via-orange-400 to-[#165DF5]" />
+
+          <div className="p-6 sm:p-8 flex flex-col gap-6">
+            <div className="flex items-start gap-4">
+              <span className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <Clock className="w-6 h-6" strokeWidth={2.2} />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold uppercase tracking-[0.06em]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse motion-reduce:animate-none" />
+                    {t('Pending Admin Verification')}
+                  </span>
+                  {liveMembership.is_police_waiver && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                      <ShieldCheck className="w-3 h-3" />
+                      {t('Police Fee Waiver (₹0.00)')}
+                    </span>
+                  )}
+                </div>
+
+                <h1
+                  id="membership-pending-approval-title"
+                  className="font-display text-[22px] sm:text-[26px] font-extrabold text-[#0F172A] tracking-[-0.02em] mt-2 leading-tight"
+                >
+                  {t('Application Pending Admin Verification')}
+                </h1>
+                <p className="text-[13.5px] sm:text-[14px] text-[#475569] mt-1.5 leading-relaxed">
+                  {waiverPendingMessage ||
+                    t(
+                      'Your Police Fee Waiver application has been submitted and is currently awaiting verification by Kannur City Police Sports Complex Administration. Your Digital Member ID Card and Gate QR activate automatically once approved.',
+                    )}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 rounded-[20px] bg-slate-50/90 border border-slate-200/80 p-4 sm:p-5 text-[13.5px]">
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Pass / Application Code')}
+                </span>
+                <span className="font-mono text-[15px] font-extrabold text-[#0F172A] mt-0.5 block">
+                  {liveMembership.pass_code}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Facility')}
+                </span>
+                <span className="font-semibold text-[#0F172A] mt-0.5 block">
+                  {liveMembership.facility?.name ??
+                    liveMembership.facility_name ??
+                    'Kannur City Police 8-Lane Synthetic Athletic Track'}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Selected Plan & Fee')}
+                </span>
+                <span className="font-semibold text-[#0F172A] mt-0.5 block">
+                  {liveMembership.plan_name ??
+                    `${liveMembership.duration_months}-Month Pass`}{' '}
+                  ·{' '}
+                  <span className="text-emerald-700 font-bold">
+                    {liveMembership.is_police_waiver ? '₹0.00 (Waiver)' : formatInrAmount(liveMembership.calculated_tariff?.total_amount ?? 0)}
+                  </span>
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Daily Session Window')}
+                </span>
+                <span className="font-semibold text-[#0F172A] mt-0.5 block tabular-nums">
+                  {formatPendingSessionDisplay(liveMembership)}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Submitted On')}
+                </span>
+                <span className="font-semibold text-[#0F172A] mt-0.5 block tabular-nums">
+                  {formatDateLabel(liveMembership.created_at)}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
+                  {t('Verification Status')}
+                </span>
+                <span className="font-semibold text-amber-800 mt-0.5 block">
+                  {t('Awaiting Sports Complex Admin Review')}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-[18px] bg-blue-50/75 border border-blue-200/80 px-4 py-3.5 text-[13px] text-[#1E3A8A] leading-relaxed">
+              <p className="font-bold text-[#0F172A] mb-1">{t('Next Steps')}</p>
+              <ul className="list-disc pl-5 space-y-1">
+                <li>
+                  {t('No document upload is required — Sports Complex Administration reviews your Police Fee Waiver eligibility directly.')}
+                </li>
+                <li>
+                  {t('Once approved, your pass transitions to ACTIVE and your scannable Gate QR becomes available on My ID Card.')}
+                </li>
+                <li>
+                  {t('Need assistance? Contact the Sports Complex Desk at')}{' '}
+                  <a
+                    href="tel:04972763333"
+                    className="font-semibold underline hover:text-[#165DF5] tabular-nums"
+                  >
+                    0497-2763333
+                  </a>{' '}
+                  {t('(Mon–Sat, 09:30 AM – 05:00 PM IST).')}
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                disabled={checkingPendingStatus}
+                onClick={handleCheckPendingApprovalStatus}
+                className="btn-primary !h-11 px-5 text-[13.5px] inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                {checkingPendingStatus ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{t('Checking Status...')}</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>{t('Check Approval Status')}</span>
+                  </>
+                )}
+              </button>
+              <Link
+                to="/account"
+                className="btn-glass !h-11 px-5 text-[13.5px] inline-flex items-center gap-1.5"
+              >
+                <span>{t('Account & Profile')}</span>
+              </Link>
+              <Link
+                to="/"
+                className="btn-glass !h-11 px-5 text-[13.5px] inline-flex items-center gap-1.5"
+              >
+                <span>{t('Back to Home')}</span>
+              </Link>
+            </div>
+          </div>
+        </section>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
           {/* Left 4 Columns: Multi-Step Onboarding Stepper */}
@@ -971,7 +1258,8 @@ export default function MembershipPage() {
           const isFreeWaiver = isPoliceWaiver || totalPayable <= 0;
           const isBadminton =
             (preview?.facility_code ?? liveMembership.facility?.code) === 'BADMINTON_COURT';
-          const gstModeLabel = preview?.gst_mode === 'INCLUSIVE' ? 'Inclusive' : 'Exclusive';
+          const isInclusiveGst =
+            (preview?.gst_mode ?? liveMembership.gst_mode) === 'INCLUSIVE';
 
           return createPortal(
             <div
@@ -985,10 +1273,10 @@ export default function MembershipPage() {
               }}
               className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-sm"
             >
-              <div className="relative w-full max-w-[500px] max-h-[92vh] overflow-y-auto rounded-2xl bg-white p-6 sm:p-7 shadow-2xl flex flex-col gap-5 text-[#0F172A]">
+              <div className="relative w-full max-w-[500px] max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl bg-white p-4 sm:p-6 shadow-2xl flex flex-col gap-5 text-[#0F172A]">
                 {/* Modal Header */}
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <span
                       className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${isExpired
                         ? 'bg-red-50 border-red-200 text-[#dc2626]'
@@ -997,15 +1285,15 @@ export default function MembershipPage() {
                     >
                       <RefreshCw className="w-5 h-5" />
                     </span>
-                    <div>
+                    <div className="min-w-0">
                       <h2
                         id="member-online-renewal-title"
-                        className="font-display text-[20px] font-extrabold text-[#0F172A] leading-tight"
+                        className="font-display text-[19px] sm:text-[20px] font-extrabold text-[#0F172A] leading-tight"
                       >
                         {t('Renew Membership Online')}
                       </h2>
-                      <p className="text-[12.5px] text-[#64748B] mt-0.5">
-                        {planLabel} · <span className="font-mono font-semibold text-[#334155]">{liveMembership.pass_code}</span>
+                      <p className="text-[12.5px] text-[#64748B] mt-0.5 break-words">
+                        {planLabel} · <span className="font-mono font-semibold text-[#334155] break-all">{liveMembership.pass_code}</span>
                       </p>
                     </div>
                   </div>
@@ -1014,7 +1302,7 @@ export default function MembershipPage() {
                     disabled={renewSubmitting}
                     onClick={closeRenewalModal}
                     aria-label="Close renewal modal"
-                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-600 flex items-center justify-center transition"
+                    className="w-11 h-11 sm:w-9 sm:h-9 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-600 flex items-center justify-center transition shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1022,7 +1310,7 @@ export default function MembershipPage() {
 
                 {/* Validity Transition Card */}
                 <div className="rounded-[20px] bg-slate-50/90 border border-slate-200/85 p-4 flex flex-col gap-3">
-                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-2">
                     <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
                       <span className="block text-[11px] font-semibold text-[#64748B]">
                         {isExpired
@@ -1037,7 +1325,7 @@ export default function MembershipPage() {
                       </span>
                     </div>
 
-                    <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0" />
+                    <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0 mx-auto rotate-90 sm:rotate-0" />
 
                     <div className="rounded-xl bg-emerald-50/85 border border-emerald-200 px-3 py-2.5">
                       <span className="block text-[11px] font-semibold text-emerald-800">
@@ -1061,63 +1349,67 @@ export default function MembershipPage() {
 
                 {/* Official District Order Fee + 18% GST Breakdown */}
                 <div className="rounded-[20px] bg-white border border-slate-200/90 p-4 flex flex-col gap-2 text-[13px] tabular-nums">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                     <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
                       {t('Official District Order Renewal Fee')}
                     </span>
-                    <span className="text-[11px] font-semibold text-[#165DF5]">
+                    <span className="text-[11px] font-semibold text-[#165DF5] shrink-0 whitespace-nowrap">
                       {liveMembership.session_window} {t('Session')}
                     </span>
                   </div>
 
                   {breakdown && (
                     <>
-                      <div className="flex items-center justify-between text-[#475569]">
+                      <div className="flex items-center justify-between gap-3 text-[#475569]">
                         <span>{t('Standard Plan Fee')}</span>
-                        <span className="font-semibold text-[#0F172A]">
+                        <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
                           {formatInrAmount(breakdown.base_fee)}
                         </span>
                       </div>
 
                       {Number(breakdown.concession_discount) > 0 && (
-                        <div className="flex items-center justify-between text-emerald-700">
+                        <div className="flex items-center justify-between gap-3 text-emerald-700">
                           <span>
                             {isPoliceWaiver
                               ? t('Serving / Retired Police Fee Waiver')
                               : t(`Govt Concession (${breakdown.concession_percent}%)`)}
                           </span>
-                          <span className="font-semibold">
+                          <span className="font-semibold shrink-0 whitespace-nowrap">
                             −{formatInrAmount(breakdown.concession_discount)}
                           </span>
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between text-[#475569]">
+                      <div className="flex items-center justify-between gap-3 text-[#475569]">
                         <span>{t('Taxable Amount')}</span>
-                        <span className="font-semibold text-[#0F172A]">
+                        <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
                           {formatInrAmount(breakdown.taxable_subtotal)}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between text-[#475569]">
+                      <div className="flex items-center justify-between gap-3 text-[#475569]">
                         <span>
-                          GST ({breakdown.gst_rate}% {gstModeLabel})
+                          {isInclusiveGst
+                            ? `Includes ${breakdown.gst_rate}% GST (${formatInrAmount(breakdown.gst_amount)})`
+                            : `GST (${breakdown.gst_rate}% Exclusive)`}
                         </span>
-                        <span className="font-semibold text-[#0F172A]">
-                          +{formatInrAmount(breakdown.gst_amount)}
+                        <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
+                          {isInclusiveGst
+                            ? t('Included')
+                            : `+${formatInrAmount(breakdown.gst_amount)}`}
                         </span>
                       </div>
 
                       {isBadminton && (
-                        <div className="flex items-center justify-between text-emerald-700">
+                        <div className="flex items-center justify-between gap-3 text-emerald-700">
                           <span>{t('Admission Fee (Waived on renewal)')}</span>
-                          <span className="font-semibold">₹0.00</span>
+                          <span className="font-semibold shrink-0 whitespace-nowrap">₹0.00</span>
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between pt-2.5 mt-1 border-t border-slate-200/90 text-[15px] font-extrabold text-[#0F172A]">
+                      <div className="flex items-center justify-between gap-3 pt-2.5 mt-1 border-t border-slate-200/90 text-[15px] font-extrabold text-[#0F172A]">
                         <span>{t('Total Payable')}</span>
-                        <span className="text-[#165DF5]">
+                        <span className="text-[#165DF5] shrink-0 whitespace-nowrap">
                           {isFreeWaiver
                             ? t('₹0.00 (Police Fee Waiver)')
                             : formatInrAmount(breakdown.final_total_paid)}
@@ -1138,12 +1430,12 @@ export default function MembershipPage() {
                 )}
 
                 {/* Action Buttons */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
                   <button
                     type="button"
                     disabled={renewSubmitting || verifyingPayment}
                     onClick={closeRenewalModal}
-                    className="btn-glass !h-11 px-5 text-[13.5px] font-semibold"
+                    className="btn-glass min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold"
                   >
                     {t('Cancel')}
                   </button>
@@ -1151,16 +1443,16 @@ export default function MembershipPage() {
                     type="button"
                     disabled={renewSubmitting || verifyingPayment || (!isBadminton && isTrackUnavailable)}
                     onClick={() => handleConfirmOnlineRenewal()}
-                    className="btn-primary !h-11 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="btn-primary min-h-[48px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 text-center disabled:opacity-60"
                   >
                     {renewSubmitting ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>{t('Renewing...')}</span>
                       </>
                     ) : (
                       <>
-                        <CreditCard className="w-4 h-4" />
+                        <CreditCard className="w-4 h-4 shrink-0" />
                         <span>
                           {isFreeWaiver
                             ? t('Confirm Free Renewal')

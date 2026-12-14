@@ -32,9 +32,12 @@ import {
   type AuthUser,
 } from '@/api/client';
 import { GatewayReferenceStrip } from '@/components/payments/RefundStatusBadge';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { useLanguage } from '@/context/LanguageContext';
 import { computeClientGst, formatGstBadgeLabel, round2 } from '@/utils/gstCalc';
+import { formatIstDate } from '@/utils/istDate';
 import { computeTrackMembershipProgress } from '@/utils/memberActivity';
+import { isVerifiedGovtUser } from '@/utils/userAccess';
 
 interface ActiveMemberHubProps {
   user: AuthUser | null;
@@ -44,6 +47,8 @@ interface ActiveMemberHubProps {
   isTrackUnavailable: boolean;
   membershipPayments: ApiPaymentRecord[];
   paymentsLoading: boolean;
+  paymentsError?: string | null;
+  onRetryPayments?: () => void;
   renewModalOpen: boolean;
   renewSubmitting: boolean;
   renewError: string | null;
@@ -92,27 +97,27 @@ function addCalendarMonthsIso(
 }
 
 function formatDateDisplay(dateStr?: string | null): string {
-  if (!dateStr) return '—';
-  const dt = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return dateStr;
-  return dt.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    '—',
+  );
 }
 
-function formatIstDate(isoTimestamp?: string | null): string {
-  if (!isoTimestamp) return '—';
-  const dt = new Date(isoTimestamp);
-  if (Number.isNaN(dt.getTime())) return isoTimestamp;
-  return dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'Asia/Kolkata',
-  });
+function formatPaymentIstDate(isoTimestamp?: string | null): string {
+  return formatIstDate(
+    isoTimestamp,
+    {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    },
+    '—',
+  );
 }
 
 function formatInr(value?: string | number | null): string {
@@ -124,19 +129,32 @@ function formatInr(value?: string | number | null): string {
   })}`;
 }
 
-function getSessionHoursLabel(window: ApiMembership['session_window']): string {
-  if (window === 'MORNING') return '05:00 AM – 10:00 AM';
-  if (window === 'EVENING') return '03:00 PM – 09:00 PM';
-  return '05:00 AM – 09:00 PM';
-}
-
-function getSessionTitle(
-  window: ApiMembership['session_window'],
+function formatSessionDisplay(
+  membership: Pick<ApiMembership, 'session_slot' | 'session_window' | 'facility_code'> & {
+    facility?: { code?: string | null } | null;
+  },
   t: (en: string) => string,
 ): string {
-  if (window === 'MORNING') return t('Morning Session');
-  if (window === 'EVENING') return t('Evening Session');
-  return t('Morning & Evening');
+  if (membership.session_slot?.trim()) {
+    return membership.session_slot.trim();
+  }
+  const facilityCode = membership.facility_code ?? membership.facility?.code;
+  if (facilityCode === 'BADMINTON_COURT') {
+    if (membership.session_window === 'MORNING') {
+      return `${t('Morning Session')} (05:00 AM – 11:00 AM)`;
+    }
+    if (membership.session_window === 'EVENING') {
+      return `${t('Evening Session')} (05:30 PM – 10:00 PM)`;
+    }
+    return t('Allotted Indoor Batch');
+  }
+  if (membership.session_window === 'MORNING') {
+    return `${t('Morning Session')} (05:30 AM – 09:00 AM)`;
+  }
+  if (membership.session_window === 'EVENING') {
+    return `${t('Evening Session')} (06:00 PM – 09:00 PM)`;
+  }
+  return `${t('Morning & Evening')} (05:30 AM – 09:00 AM & 06:00 PM – 09:00 PM)`;
 }
 
 function formatShortHelpline(config: ApiRecoveryConfig | null): { phone: string; hours: string } {
@@ -200,6 +218,8 @@ export function ActiveMemberHub({
   isTrackUnavailable,
   membershipPayments,
   paymentsLoading,
+  paymentsError = null,
+  onRetryPayments,
   renewModalOpen,
   renewSubmitting,
   renewError,
@@ -249,7 +269,7 @@ export function ActiveMemberHub({
 
   const progress = useMemo(() => computeTrackMembershipProgress(membership), [membership]);
   const isGovt =
-    membership.user_category === 'GOVT_PERSONNEL' || user?.role === 'GOVT_PERSONNEL';
+    membership.user_category === 'GOVT_PERSONNEL' || isVerifiedGovtUser(user);
   const isPoliceWaiver = Boolean(
     membership.renewal_fee_preview?.is_police_waiver ?? membership.is_police_waiver,
   );
@@ -424,7 +444,7 @@ export function ActiveMemberHub({
                 )}
               </div>
 
-              <h1 className="font-mono text-[24px] sm:text-[28px] font-extrabold text-[#0F172A] tracking-[-0.02em] leading-tight">
+              <h1 className="font-mono text-[19px] sm:text-[28px] font-extrabold text-[#0F172A] tracking-[-0.02em] leading-tight break-all">
                 {membership.pass_code}
               </h1>
 
@@ -445,8 +465,7 @@ export function ActiveMemberHub({
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-[#475569]">
                   <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                  {getSessionTitle(membership.session_window, t)} (
-                  {getSessionHoursLabel(membership.session_window)})
+                  {formatSessionDisplay(membership, t)}
                 </span>
               </p>
             </div>
@@ -550,6 +569,16 @@ export function ActiveMemberHub({
                 <div className="h-[68px] rounded-[16px] bg-slate-100 animate-pulse" />
                 <div className="h-[68px] rounded-[16px] bg-slate-100 animate-pulse" />
               </div>
+            ) : paymentsError ? (
+              <PortalErrorState
+                variant="card"
+                tone="error"
+                className="flex-1 !p-6 !rounded-[16px]"
+                title={t('Unable to load receipt history')}
+                description={paymentsError}
+                onRetry={onRetryPayments}
+                retryLabel={t('Try Again')}
+              />
             ) : membershipPayments.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 gap-1.5">
                 <ReceiptText className="w-5 h-5 text-slate-400" />
@@ -594,7 +623,7 @@ export function ActiveMemberHub({
                           {planName}
                         </p>
                         <p className="text-[11.5px] text-[#64748B] tabular-nums">
-                          {formatIstDate(payment.created_at)} IST
+                          {formatPaymentIstDate(payment.created_at)} IST
                         </p>
                         <GatewayReferenceStrip
                           gatewayPaymentId={payment.gatewayPaymentId}
@@ -686,7 +715,7 @@ export function ActiveMemberHub({
                 <QrCode className="w-3.5 h-3.5" />
               </span>
               <span className="leading-relaxed">
-                {t('Present your digital QR ID card (or downloaded PNG) at the Sports Complex Gate for verification.')}
+                {t('Present your digital QR ID card (or downloaded PDF) at the Sports Complex Gate for verification.')}
               </span>
             </li>
 
@@ -710,8 +739,13 @@ export function ActiveMemberHub({
                 {t('Sports Complex Desk Helpline')}
               </span>
               <p className="font-semibold text-[#0F172A] tabular-nums mt-0.5">
-                {helpline.phone} ·{' '}
-                <span className="font-medium text-[#475569]">{helpline.hours}</span>
+                <a
+                  href={`tel:${helpline.phone.replace(/[^+\d]/g, '') || '04972763333'}`}
+                  className="underline hover:text-[#165DF5] transition-colors"
+                >
+                  {helpline.phone}
+                </a>{' '}
+                · <span className="font-medium text-[#475569]">{helpline.hours}</span>
               </p>
             </div>
           </div>
@@ -733,9 +767,9 @@ export function ActiveMemberHub({
             }}
             className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-sm"
           >
-            <div className="relative w-full max-w-xl max-h-[92vh] rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col text-[#0F172A]">
+            <div className="relative w-full max-w-xl max-h-[92dvh] rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col text-[#0F172A]">
               {/* 1. Header */}
-              <div className="px-6 pt-5 pb-4 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
+              <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
                 <div className="flex items-start gap-3 min-w-0">
                   <span className="w-10 h-10 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center shrink-0">
                     <RefreshCw className="w-5 h-5" />
@@ -743,12 +777,12 @@ export function ActiveMemberHub({
                   <div className="min-w-0">
                     <h2
                       id="active-hub-renewal-modal-title"
-                      className="font-display text-[19px] font-extrabold text-[#0F172A] leading-tight"
+                      className="font-display text-[18px] sm:text-[19px] font-extrabold text-[#0F172A] leading-tight"
                     >
                       {t('Extend / Renew Track Pass')}
                     </h2>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[12px]">
-                      <span className="font-mono font-bold text-[#334155]">
+                      <span className="font-mono font-bold text-[#334155] break-all">
                         {membership.pass_code}
                       </span>
                       <span className="text-slate-300" aria-hidden="true">
@@ -779,14 +813,14 @@ export function ActiveMemberHub({
                   disabled={renewSubmitting}
                   onClick={onCloseRenewModal}
                   aria-label={t('Close renewal modal')}
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 flex items-center justify-center transition disabled:opacity-50 shrink-0"
+                  className="w-11 h-11 sm:w-9 sm:h-9 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 flex items-center justify-center transition disabled:opacity-50 shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               {/* 2. Body (no full-width horizontal divider lines) */}
-              <div className="p-6 space-y-5 overflow-y-auto">
+              <div className="p-4 sm:p-6 space-y-5 overflow-y-auto overscroll-contain">
                 {/* Live 6-Month & 1-Month Plan Cards */}
                 {tariffLoading ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -842,27 +876,27 @@ export function ActiveMemberHub({
                           </div>
 
                           <div className="flex flex-col gap-1 text-[12px] tabular-nums">
-                            <div className="flex items-baseline justify-between gap-2">
+                            <div className="flex items-baseline justify-between gap-3">
                               <span className="text-[#64748B]">
                                 {t('Base Fee')}
                               </span>
-                              <span className="font-semibold text-[#334155]">
+                              <span className="font-semibold text-[#334155] shrink-0 whitespace-nowrap">
                                 {plan.isPoliceWaiver ? '₹0.00' : formatInr(plan.taxableSubtotal)}
                               </span>
                             </div>
-                            <div className="flex items-baseline justify-between gap-2">
+                            <div className="flex items-baseline justify-between gap-3">
                               <span className="text-[#64748B]">
                                 {formatGstBadgeLabel(plan.gstPercent, plan.gstMode)}
                               </span>
-                              <span className="font-semibold text-[#334155]">
+                              <span className="font-semibold text-[#334155] shrink-0 whitespace-nowrap">
                                 {plan.isPoliceWaiver ? '₹0.00' : formatInr(plan.gstAmount)}
                               </span>
                             </div>
-                            <div className="flex items-baseline justify-between gap-2 pt-2 mt-1 border-t border-dashed border-slate-200">
+                            <div className="flex items-baseline justify-between gap-3 pt-2 mt-1 border-t border-dashed border-slate-200">
                               <span className="font-bold text-[#0F172A]">
                                 {t('Total Payable')}
                               </span>
-                              <span className="font-display text-[17.5px] font-extrabold text-[#165DF5]">
+                              <span className="font-display text-[17.5px] font-extrabold text-[#165DF5] shrink-0 whitespace-nowrap">
                                 {plan.isPoliceWaiver
                                   ? t('Free (₹0)')
                                   : formatInr(plan.totalPayable)}
@@ -877,7 +911,7 @@ export function ActiveMemberHub({
 
                 {/* Single Self-Contained Soft Summary Panel */}
                 <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3 tabular-nums">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 tabular-nums">
                     <div>
                       <span className="block text-[10.5px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
                         {t('Current Expiry')}
@@ -887,9 +921,9 @@ export function ActiveMemberHub({
                       </span>
                     </div>
 
-                    <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0" />
+                    <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0 self-center rotate-90 sm:rotate-0" />
 
-                    <div className="text-right">
+                    <div className="text-left sm:text-right">
                       <span className="block text-[10.5px] font-bold uppercase tracking-[0.06em] text-emerald-700">
                         {t(`New Valid Until (+${activePlan.months} ${activePlan.months === 1 ? 'Mo' : 'Mos'})`)}
                       </span>
@@ -900,13 +934,13 @@ export function ActiveMemberHub({
                   </div>
 
                   {activePlan.concessionDiscount > 0 && (
-                    <div className="flex items-center justify-between text-[12px] text-emerald-700 tabular-nums">
+                    <div className="flex items-center justify-between gap-3 text-[12px] text-emerald-700 tabular-nums">
                       <span className="font-medium">
                         {activePlan.isPoliceWaiver
                           ? t('Serving / Retired Police Waiver (100%)')
                           : t(`Govt / Police Concession (${activePlan.concessionPercent}%)`)}
                       </span>
-                      <span className="font-bold">−{formatInr(activePlan.concessionDiscount)}</span>
+                      <span className="font-bold shrink-0 whitespace-nowrap">−{formatInr(activePlan.concessionDiscount)}</span>
                     </div>
                   )}
 
@@ -934,13 +968,13 @@ export function ActiveMemberHub({
               </div>
 
               {/* 3. Footer */}
-              <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-100 flex flex-col gap-3 shrink-0">
+              <div className="px-4 sm:px-6 py-4 bg-slate-50/70 border-t border-slate-100 flex flex-col gap-3 shrink-0">
                 <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
                   <button
                     type="button"
                     disabled={renewSubmitting}
                     onClick={onCloseRenewModal}
-                    className="w-full sm:w-auto btn-glass !h-10 px-5 text-[13.5px] font-semibold"
+                    className="w-full sm:w-auto btn-glass min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold"
                   >
                     {t('Cancel')}
                   </button>
@@ -949,7 +983,7 @@ export function ActiveMemberHub({
                     type="button"
                     disabled={renewSubmitting || isTrackUnavailable}
                     onClick={handleModalSubmit}
-                    className="w-full sm:w-auto btn-primary !h-10 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-60"
+                    className="w-full sm:w-auto btn-primary min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 text-center sm:whitespace-nowrap disabled:opacity-60"
                   >
                     {renewSubmitting ? (
                       <>

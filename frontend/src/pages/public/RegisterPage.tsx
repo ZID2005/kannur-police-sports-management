@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
@@ -19,7 +19,7 @@ import { AuthCardShell } from '@/components/home/AuthCardShell';
 import { PasswordInput } from '@/components/home/PasswordInput';
 import { getRoleRedirectPath, useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { authMockCredentials, authPageContent } from '@/data/mockData';
+import { authPageContent } from '@/data/mockData';
 import '@/styles/home.css';
 
 const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -46,13 +46,11 @@ function previewUsernameFromName(name: string): string {
  */
 export default function RegisterPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const { register } = useAuth();
+  const { user, loading: authLoading, register } = useAuth();
   const { t } = useLanguage();
-  const initialErrorMode = searchParams.get('state') === 'error';
 
-  const [fullName, setFullName] = useState(initialErrorMode ? 'Anil Kumar' : '');
-  const [email, setEmail] = useState(initialErrorMode ? 'anil.kumar@example.com' : '');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
   const [customUsername, setCustomUsername] = useState('');
   const [isUsernameEdited, setIsUsernameEdited] = useState(false);
@@ -60,18 +58,13 @@ export default function RegisterPage() {
   const [penNumber, setPenNumber] = useState('');
   const [penTouched, setPenTouched] = useState(false);
   const [govtDepartment, setGovtDepartment] = useState('');
-  const [password, setPassword] = useState(
-    initialErrorMode ? authMockCredentials.sampleCreatePassword : '',
-  );
-  const [confirmPassword, setConfirmPassword] = useState(
-    initialErrorMode ? authMockCredentials.sampleMismatchConfirmPassword : '',
-  );
-  const [acceptedTerms, setAcceptedTerms] = useState(initialErrorMode);
-  const [hasError, setHasError] = useState(initialErrorMode);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState(authPageContent.passwordMismatchErrorMessage);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
-  const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
 
   useEffect(() => {
     if (!shaking) return;
@@ -114,6 +107,10 @@ export default function RegisterPage() {
     setShaking(false);
     window.requestAnimationFrame(() => setShaking(true));
   };
+
+  if (!authLoading && user && !isSubmitting) {
+    return <Navigate to={getRoleRedirectPath(user.role)} replace />;
+  }
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -196,9 +193,6 @@ export default function RegisterPage() {
       mode="create"
       content={authPageContent}
       shaking={shaking}
-      noticeTitle={notice?.title}
-      noticeMessage={notice?.message}
-      onCloseNotice={() => setNotice(null)}
     >
       <form
         id="create-section"
@@ -211,11 +205,11 @@ export default function RegisterPage() {
           <span className="text-[12.5px] font-semibold text-[#1E293B] tracking-[-0.005em] mb-1">
             {t('Account Category')}
           </span>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setAccountCategory('PUBLIC')}
-              className={`px-3 py-2 rounded-[12px] border text-left transition-all flex items-center gap-2.5 ${
+              className={`min-h-[48px] px-3 py-2 rounded-[12px] border text-left transition-all flex items-center gap-2.5 ${
                 accountCategory === 'PUBLIC'
                   ? 'bg-[#165DF5]/8 border-[#165DF5] ring-2 ring-[#165DF5]/15'
                   : 'bg-white border-slate-200 hover:border-slate-300'
@@ -243,7 +237,7 @@ export default function RegisterPage() {
             <button
               type="button"
               onClick={() => setAccountCategory('GOVT_PERSONNEL')}
-              className={`px-3 py-2 rounded-[12px] border text-left transition-all flex items-center gap-2.5 ${
+              className={`min-h-[48px] px-3 py-2 rounded-[12px] border text-left transition-all flex items-center gap-2.5 ${
                 accountCategory === 'GOVT_PERSONNEL'
                   ? 'bg-[#165DF5]/8 border-[#165DF5] ring-2 ring-[#165DF5]/15'
                   : 'bg-white border-slate-200 hover:border-slate-300'
@@ -313,7 +307,7 @@ export default function RegisterPage() {
                         setPenNumber(digitsOnly);
                         if (hasError) setHasError(false);
                       }}
-                      className={`auth-input !h-[40px] pl-9 pr-3 w-full font-mono tracking-wider !text-[13.5px] ${
+                      className={`auth-input !h-[44px] sm:!h-[40px] pl-9 pr-3 w-full font-mono tracking-wider text-[16px] sm:text-[13.5px] ${
                         showPenInlineError ? 'input-error' : ''
                       }`}
                     />
@@ -356,7 +350,7 @@ export default function RegisterPage() {
                         setGovtDepartment(e.target.value);
                         if (hasError) setHasError(false);
                       }}
-                      className="auth-input !h-[40px] !text-[13.5px] pl-9 pr-3 w-full"
+                      className="auth-input !h-[44px] sm:!h-[40px] text-[16px] sm:text-[13.5px] pl-9 pr-3 w-full"
                     />
                   </div>
                 </div>
@@ -399,7 +393,7 @@ export default function RegisterPage() {
                   setFullName(e.target.value);
                   if (hasError) setHasError(false);
                 }}
-                className="auth-input !h-[40px] !text-[13.5px] pl-9 pr-3 w-full"
+                className="auth-input !h-[44px] sm:!h-[40px] text-[16px] sm:text-[13.5px] pl-9 pr-3 w-full"
               />
             </div>
           </div>
@@ -454,7 +448,7 @@ export default function RegisterPage() {
                   }
                   if (hasError) setHasError(false);
                 }}
-                className={`auth-input !h-[40px] pl-9 pr-3 w-full font-mono !text-[13px] ${
+                className={`auth-input !h-[44px] sm:!h-[40px] pl-9 pr-3 w-full font-mono text-[16px] sm:text-[13px] ${
                   !isUsernameValid ? 'input-error' : ''
                 }`}
               />
@@ -499,7 +493,7 @@ export default function RegisterPage() {
                 setEmail(e.target.value);
                 if (hasError) setHasError(false);
               }}
-              className={`auth-input !h-[40px] !text-[13.5px] pl-9 pr-3 w-full ${
+              className={`auth-input !h-[44px] sm:!h-[40px] text-[16px] sm:text-[13.5px] pl-9 pr-3 w-full ${
                 showEmailInlineError ? 'input-error' : ''
               }`}
             />
@@ -626,34 +620,25 @@ export default function RegisterPage() {
           </span>
           <span className="text-[12.5px] text-[#475569] leading-snug">
             {t(authPageContent.termsPrefixText)}{' '}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                setNotice({
-                  title: t(authPageContent.termsLinkLabel),
-                  message: authPageContent.termsSummaryText,
-                });
-              }}
+            <Link
+              to="/terms"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
               className="text-[#165DF5] hover:text-[#0F50DC] hover:underline font-semibold"
             >
               {t(authPageContent.termsLinkLabel)}
-            </button>{' '}
+            </Link>{' '}
             {t(authPageContent.termsConjunctionText)}{' '}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                setNotice({
-                  title: t(authPageContent.privacyLinkLabel),
-                  message: authPageContent.privacySummaryText,
-                });
-              }}
+            <Link
+              to="/privacy-policy"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
               className="text-[#165DF5] hover:text-[#0F50DC] hover:underline font-semibold"
             >
               {t(authPageContent.privacyLinkLabel)}
-            </button>{' '}
-            {t('')}
+            </Link>
           </span>
         </label>
 

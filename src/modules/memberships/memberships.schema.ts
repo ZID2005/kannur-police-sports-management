@@ -25,7 +25,9 @@ export const applyMembershipSchema = z
     govt_service_proof_url: z
       .string()
       .trim()
+      .max(500, 'govt_service_proof_url cannot exceed 500 characters')
       .url('govt_service_proof_url must be a valid URL')
+      .refine((v) => /^https?:\/\//i.test(v), 'Must be an HTTP or HTTPS URL.')
       .optional()
       .nullable(),
     instant_checkout: z.boolean().optional().default(false),
@@ -72,7 +74,7 @@ export const adminMembershipFilterSchema = z
     renewal_status: z.enum(['ACTIVE', 'EXPIRING_SOON', 'RENEWAL_NEEDED']).optional(),
     role: z.enum([UserRole.PUBLIC, UserRole.GOVT_PERSONNEL]).optional(),
     session_window: z.nativeEnum(SessionWindow).optional(),
-    search: z.string().trim().optional(),
+    search: z.string().trim().max(100, 'search cannot exceed 100 characters').optional(),
   })
   .strict();
 

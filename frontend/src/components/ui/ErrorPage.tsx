@@ -1,5 +1,8 @@
-import { Link } from 'react-router-dom';
-import './error-page.css';
+import {
+  PortalErrorState,
+  type PortalErrorAction,
+  type PortalErrorTone,
+} from './PortalErrorState';
 
 export interface ErrorPageAction {
   /** Visible button/link text. */
@@ -12,6 +15,8 @@ export interface ErrorPageAction {
   onClick?: () => void;
   /** Suppresses primary `.dh-oops-main` emphasis even when first in the list. */
   quiet?: boolean;
+  /** Optional button icon. */
+  icon?: PortalErrorAction['icon'];
 }
 
 export interface ErrorPageProps {
@@ -25,12 +30,20 @@ export interface ErrorPageProps {
   actions?: ErrorPageAction[];
   /** Use full viewport height (`min-h-screen`) when standalone vs `min-h-[70vh]` inside a layout. */
   standalone?: boolean;
-  /** Optional extra classes for the outer `.dh-oops` wrapper. */
+  /** Optional extra classes for the outer wrapper. */
   className?: string;
+  /** Visual severity tone. Defaults by error code. */
+  tone?: PortalErrorTone;
+}
+
+function defaultToneForCode(code: string): PortalErrorTone {
+  if (code === '404') return 'info';
+  if (code === '500') return 'error';
+  return 'warning';
 }
 
 /**
- * Minimalist error/status page with halftone dot-fade code typography and blur-in motion.
+ * Unified error/status page powered by `PortalErrorState` (`framer-motion` animations + halftone code).
  * Works both inside React Router (via `to`) and standalone in an Error Boundary (via `href` / `onClick`).
  */
 export function ErrorPage({
@@ -40,68 +53,28 @@ export function ErrorPage({
   actions = [],
   standalone = false,
   className = '',
+  tone,
 }: ErrorPageProps) {
-  const wrapperClasses = [
-    'dh-oops',
-    standalone ? 'min-h-screen' : 'min-h-[70vh]',
-    className,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const mappedActions: PortalErrorAction[] = actions.map((action, index) => ({
+    label: action.label,
+    to: action.to,
+    href: action.href,
+    onClick: action.onClick,
+    icon: action.icon,
+    variant: action.quiet ? 'secondary' : index === 0 ? 'primary' : 'secondary',
+  }));
 
   return (
-    <div className={wrapperClasses}>
-      <div className="dh-oops-card">
-        <div className="dh-oops-page">
-          <p className="dh-oops-code">{code}</p>
-          <h2>{title}</h2>
-          <p>{text}</p>
-          {actions.length > 0 && (
-            <div className="dh-oops-actions">
-              {actions.map((action, index) => {
-                const isMain = index === 0 && !action.quiet;
-                const actionClass = isMain ? 'dh-oops-main' : undefined;
-
-                if (action.to) {
-                  return (
-                    <Link
-                      key={`${action.label}-${index}`}
-                      to={action.to}
-                      className={actionClass}
-                    >
-                      {action.label}
-                    </Link>
-                  );
-                }
-
-                if (action.href) {
-                  return (
-                    <a
-                      key={`${action.label}-${index}`}
-                      href={action.href}
-                      className={actionClass}
-                    >
-                      {action.label}
-                    </a>
-                  );
-                }
-
-                return (
-                  <button
-                    key={`${action.label}-${index}`}
-                    type="button"
-                    onClick={action.onClick}
-                    className={actionClass}
-                  >
-                    {action.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <PortalErrorState
+      variant="page"
+      tone={tone ?? defaultToneForCode(code)}
+      code={code}
+      title={title}
+      description={text}
+      actions={mappedActions}
+      standalone={standalone}
+      className={className}
+    />
   );
 }
 

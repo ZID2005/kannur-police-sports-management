@@ -100,6 +100,8 @@ export function AnimatedCircularProgressBar({
     '--percent-to-deg': `${PERCENT_TO_DEG}deg`,
   } as CSSProperties;
 
+  const hasCustomSize = /\b(?:size-|w-|h-)/.test(className);
+
   return (
     <div
       role="progressbar"
@@ -108,7 +110,7 @@ export function AnimatedCircularProgressBar({
       aria-valuenow={clampedValue}
       aria-label={label}
       style={containerStyle}
-      className={`relative size-24 text-[20px] font-bold text-[#0F172A] select-none ${className}`}
+      className={`relative ${hasCustomSize ? '' : 'size-24 '}text-[20px] font-bold text-[#0F172A] select-none ${className}`}
     >
       <svg fill="none" className="size-full" strokeWidth="2" viewBox="0 0 100 100" aria-hidden="true">
         {/* Secondary remaining track arc */}

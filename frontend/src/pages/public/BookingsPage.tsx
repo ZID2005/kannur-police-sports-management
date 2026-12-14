@@ -40,11 +40,11 @@ import {
 } from '@/components/bookings/OfficialActivityPanels';
 import { DotMatrix } from '@/components/ui/DotMatrix';
 import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import {
   bookingPortalMeta,
-  fallbackBookingVenues,
   guestBookingRegistrant,
 } from '@/data/mockData';
 import type {
@@ -62,9 +62,17 @@ import {
   resolveEffectiveTotalPaid,
   round2,
 } from '@/utils/gstCalc';
+import { formatIstDate, formatIstTime, shiftIstIsoDate } from '@/utils/istDate';
+import { getIstNowParts } from '@/utils/memberActivity';
+import {
+  LATEST_BOOKING_RECEIPT_KEY,
+  getUserRoleDisplayLabel,
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '@/utils/userAccess';
 import '@/styles/bookings.css';
 
-export const LATEST_BOOKING_RECEIPT_KEY = 'kcp_latest_booking_receipt';
+export { LATEST_BOOKING_RECEIPT_KEY };
 
 const LEGACY_SLUG_TO_CODE: Record<string, string> = {
   'police-turf': 'POLICE_TURF',
@@ -112,9 +120,18 @@ function normalizePartitionToCourtId(param: string | null): BookingCourtOption['
 function normalizeParadeModeParam(param: string | null): ParadeActivityMode {
   if (!param) return 'FOOTBALL';
   const upper = param.trim().toUpperCase();
-  if (upper === 'WALKING_TRACK' || upper === 'TRACK') return 'WALKING_TRACK';
+  if (upper === 'WALKING_TRACK' || upper === 'TRACK' || upper === 'TRACK_CHECKIN') {
+    return 'WALKING_TRACK';
+  }
   if (upper === 'ATHLETIC_MEET' || upper === 'MEET') return 'ATHLETIC_MEET';
   return 'FOOTBALL';
+}
+
+function normalizeBadmintonModeParam(param: string | null): BadmintonActivityMode {
+  if (!param) return 'REGULAR';
+  const upper = param.trim().toUpperCase();
+  if (upper === 'TOURNAMENT_HIRE' || upper === 'TOURNAMENT') return 'TOURNAMENT_HIRE';
+  return 'REGULAR';
 }
 
 function normalizePreferredTime(param: string | null): string | null {
@@ -143,57 +160,42 @@ function minsToHhmmStr(total: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-const IST_OFFSET_MS = 330 * 60 * 1000;
-
 function getClientIstDateAndMinutes(now: Date = new Date()): {
   todayIst: string;
   nowIstMinutes: number;
 } {
-  const shifted = new Date(now.getTime() + IST_OFFSET_MS);
-  const y = shifted.getUTCFullYear();
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  const { todayIso, nowMinutes } = getIstNowParts(now);
   return {
-    todayIst: `${y}-${m}-${d}`,
-    nowIstMinutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
+    todayIst: todayIso,
+    nowIstMinutes: nowMinutes,
   };
 }
 
 function addDaysIso(isoDate: string, delta: number): string {
-  const dt = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  dt.setUTCDate(dt.getUTCDate() + delta);
-  const y = dt.getUTCFullYear();
-  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(dt.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return shiftIstIsoDate(isoDate, delta);
 }
 
 function buildDateOptionFromIso(isoDate: string, todayIso: string): BookingDateOption {
-  const dt = new Date(`${isoDate}T00:00:00Z`);
-  const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
   const isToday = isoDate === todayIso;
+  const fullLabel = formatIstDate(
+    isoDate,
+    {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    isoDate,
+  );
   return {
     id: isoDate,
     dayShort: isToday
       ? 'Today'
-      : safeDt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
-    dateNum: String(safeDt.getUTCDate()),
-    monthShort: safeDt.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }),
-    fullDateLabel: safeDt.toLocaleDateString('en-IN', {
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }),
-    ticketDateLabel: safeDt.toLocaleDateString('en-IN', {
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }),
+      : formatIstDate(isoDate, { weekday: 'short' }, isoDate),
+    dateNum: formatIstDate(isoDate, { day: 'numeric' }, isoDate.slice(8, 10)),
+    monthShort: formatIstDate(isoDate, { month: 'short' }, ''),
+    fullDateLabel: fullLabel,
+    ticketDateLabel: fullLabel,
     slotsCountLabel: '...',
     isToday,
     isPast: isoDate < todayIso,
@@ -290,67 +292,72 @@ function mapFacilityToBookingVenue(fac: ApiFacility): BookingVenue {
       : 2000
     : 2000;
 
+  const athleticMeetGstRate = athleticMeetTariff
+    ? Number(athleticMeetTariff.gst_percent)
+    : gstRate;
+  const tournamentGstRate = tournamentTariff ? Number(tournamentTariff.gst_percent) : gstRate;
+
   const courtIcon = media?.icon ?? 'sports_score';
   const isBadminton = fac.code === 'BADMINTON_COURT';
   const unitSuffix = isBadminton ? '/mo' : '/hr';
 
   const courtOptions: BookingCourtOption[] = fac.is_partitionable
     ? [
-        {
-          id: 'full',
-          partition: 'FULL',
-          label: `Full Court • ₹${fullRate.toLocaleString('en-IN')}/hr`,
-          shortName: 'Full Court (7s)',
-          turfBadge: 'FULL COURT',
-          icon: courtIcon,
-          hourlyRate: fullRate,
-          standardHourlyRate: fullStandard,
-          concessionDiscount: fullDiscount,
-          concessionPercent: fullConcessionPct,
-          gstRate,
-        },
-        {
-          id: 'half_a',
-          partition: 'HALF_A',
-          label: `Half A • ₹${halfRate.toLocaleString('en-IN')}/hr`,
-          shortName: 'Half Court A (5s)',
-          turfBadge: 'HALF COURT A',
-          icon: 'crop_free',
-          hourlyRate: halfRate,
-          standardHourlyRate: halfStandard,
-          concessionDiscount: halfDiscount,
-          concessionPercent: halfConcessionPct,
-          gstRate: halfGstRate,
-        },
-        {
-          id: 'half_b',
-          partition: 'HALF_B',
-          label: `Half B • ₹${halfRate.toLocaleString('en-IN')}/hr`,
-          shortName: 'Half Court B (5s)',
-          turfBadge: 'HALF COURT B',
-          icon: 'crop_free',
-          hourlyRate: halfRate,
-          standardHourlyRate: halfStandard,
-          concessionDiscount: halfDiscount,
-          concessionPercent: halfConcessionPct,
-          gstRate: halfGstRate,
-        },
-      ]
+      {
+        id: 'full',
+        partition: 'FULL',
+        label: `Full Court • ₹${fullRate.toLocaleString('en-IN')}/hr`,
+        shortName: 'Full Court (7s)',
+        turfBadge: 'FULL COURT',
+        icon: courtIcon,
+        hourlyRate: fullRate,
+        standardHourlyRate: fullStandard,
+        concessionDiscount: fullDiscount,
+        concessionPercent: fullConcessionPct,
+        gstRate,
+      },
+      {
+        id: 'half_a',
+        partition: 'HALF_A',
+        label: `Half A • ₹${halfRate.toLocaleString('en-IN')}/hr`,
+        shortName: 'Half Court A (5s)',
+        turfBadge: 'HALF COURT A',
+        icon: 'crop_free',
+        hourlyRate: halfRate,
+        standardHourlyRate: halfStandard,
+        concessionDiscount: halfDiscount,
+        concessionPercent: halfConcessionPct,
+        gstRate: halfGstRate,
+      },
+      {
+        id: 'half_b',
+        partition: 'HALF_B',
+        label: `Half B • ₹${halfRate.toLocaleString('en-IN')}/hr`,
+        shortName: 'Half Court B (5s)',
+        turfBadge: 'HALF COURT B',
+        icon: 'crop_free',
+        hourlyRate: halfRate,
+        standardHourlyRate: halfStandard,
+        concessionDiscount: halfDiscount,
+        concessionPercent: halfConcessionPct,
+        gstRate: halfGstRate,
+      },
+    ]
     : [
-        {
-          id: 'full',
-          partition: 'FULL',
-          label: `${isBadminton ? 'Court 2 Batch' : 'Full Court'} • ₹${fullRate.toLocaleString('en-IN')}${unitSuffix}`,
-          shortName: isBadminton ? 'Court 2 (90-Min Batch)' : 'Full Court',
-          turfBadge: isBadminton ? 'COURT 2' : 'FULL COURT',
-          icon: courtIcon,
-          hourlyRate: fullRate,
-          standardHourlyRate: fullStandard,
-          concessionDiscount: fullDiscount,
-          concessionPercent: fullConcessionPct,
-          gstRate,
-        },
-      ];
+      {
+        id: 'full',
+        partition: 'FULL',
+        label: `${isBadminton ? 'Court 2 Batch' : 'Full Court'} • ₹${fullRate.toLocaleString('en-IN')}${unitSuffix}`,
+        shortName: isBadminton ? 'Court 2 (90-Min Batch)' : 'Full Court',
+        turfBadge: isBadminton ? 'COURT 2' : 'FULL COURT',
+        icon: courtIcon,
+        hourlyRate: fullRate,
+        standardHourlyRate: fullStandard,
+        concessionDiscount: fullDiscount,
+        concessionPercent: fullConcessionPct,
+        gstRate,
+      },
+    ];
 
   const badgeText =
     media?.badge ??
@@ -370,29 +377,42 @@ function mapFacilityToBookingVenue(fac: ApiFacility): BookingVenue {
   const gstLabel = formatGstBadgeLabel(gstRate, gstMode);
   const halfGstLabel = formatGstBadgeLabel(halfGstRate, gstMode);
 
+  const regularTariffPrices = fac.tariffs
+    .filter((tItem) =>
+      isBadminton
+        ? tItem.booking_type === 'MONTHLY_PASS' || tItem.booking_type === 'FULL_COURT'
+        : tItem.booking_type === 'FULL_COURT' || tItem.booking_type === 'HALF_COURT',
+    )
+    .flatMap((tItem) => [
+      Number(tItem.base_price),
+      Number(tItem.standard_base_price ?? tItem.base_price),
+    ])
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const minTariffRate =
+    regularTariffPrices.length > 0 ? Math.min(...regularTariffPrices) : fullRate;
+  const maxTariffRate =
+    regularTariffPrices.length > 0 ? Math.max(...regularTariffPrices) : fullRate;
+
   const priceLabel = isBadminton
-    ? `₹600 – ₹${fullRate.toLocaleString('en-IN')} / mo`
-    : fac.code === 'FOOTBALL_GROUND'
-      ? `₹1,500 – ₹5,000 / hr`
-      : fac.code === 'POLICE_TURF'
-        ? `₹350 – ₹3,000 / hr`
-        : fac.is_partitionable
-          ? `₹${halfRate.toLocaleString('en-IN')} – ₹${fullRate.toLocaleString('en-IN')} / hr`
-          : `₹${fullRate.toLocaleString('en-IN')} / hr`;
+    ? minTariffRate < maxTariffRate
+      ? `₹${minTariffRate.toLocaleString('en-IN')} – ₹${maxTariffRate.toLocaleString('en-IN')} / mo`
+      : `₹${fullRate.toLocaleString('en-IN')} / mo`
+    : minTariffRate < maxTariffRate
+      ? `₹${minTariffRate.toLocaleString('en-IN')} – ₹${maxTariffRate.toLocaleString('en-IN')} / hr`
+      : `₹${fullRate.toLocaleString('en-IN')} / hr`;
 
   const rateBannerText = isBadminton
-    ? `Court 2 Monthly Batch: ₹${fullRate.toLocaleString('en-IN')}/mo • Govt 5:30 PM ₹600/mo (${gstLabel})`
-    : `${rateCategoryLabel}: ₹${fullRate.toLocaleString('en-IN')}/hr Full${
-        fac.is_partitionable ? ` • ₹${halfRate.toLocaleString('en-IN')}/hr Half Court` : ''
-      } (${gstLabel}${fac.is_partitionable && halfGstRate !== gstRate ? ` / Half ${halfGstLabel}` : ''})`;
+    ? `Court 2 Monthly Batch: ₹${fullRate.toLocaleString('en-IN')}/mo (${gstLabel})`
+    : `${rateCategoryLabel}: ₹${fullRate.toLocaleString('en-IN')}/hr Full${fac.is_partitionable ? ` • ₹${halfRate.toLocaleString('en-IN')}/hr Half Court` : ''
+    } (${gstLabel}${fac.is_partitionable && halfGstRate !== gstRate ? ` / Half ${halfGstLabel}` : ''})`;
 
   const operatingHoursText = isBadminton
     ? 'Morning 05:00–11:00 AM · Evening 05:30–10:00 PM (7 × 90-min batches) · Off-slot Tournament Hire 11:00 AM–05:30 PM'
     : fac.code === 'FOOTBALL_GROUND'
       ? `Operating Hours: ${formatTime12h(fac.operating_start)} – ${formatTime12h(fac.operating_end)} • Closed Fridays until 10:00 AM (Police Parade) • Max ${fac.daily_user_hour_cap} hrs/day`
       : `Operating Hours: ${formatTime12h(fac.operating_start)} – ${formatTime12h(
-          fac.operating_end,
-        )} • Max ${fac.daily_user_hour_cap} hrs/day • Instant booking confirmation & GST receipt`;
+        fac.operating_end,
+      )} • Max ${fac.daily_user_hour_cap} hrs/day • Instant booking confirmation & GST receipt`;
 
   return {
     id: fac.code,
@@ -409,26 +429,28 @@ function mapFacilityToBookingVenue(fac: ApiFacility): BookingVenue {
     policyBadge:
       fac.code === 'POLICE_TURF'
         ? 'Full or Half Court'
-        : `${
-            bookingLockMode === 'SHARED_CAPACITY'
-              ? `Shared (${slotCapacity} cap${isBadminton ? ' · Min 8' : ''})`
-              : fac.is_partitionable
-                ? 'Full or Half Court'
-                : 'Exclusive Slot'
-          } • ${isBadminton ? '90-Min Slots' : `Max ${fac.daily_user_hour_cap} hrs/day`}`,
+        : `${bookingLockMode === 'SHARED_CAPACITY'
+          ? `Shared (${slotCapacity} cap${isBadminton ? ' · Min 8' : ''})`
+          : fac.is_partitionable
+            ? 'Full or Half Court'
+            : 'Exclusive Slot'
+        } • ${isBadminton ? '90-Min Slots' : `Max ${fac.daily_user_hour_cap} hrs/day`}`,
     operatingHoursText,
     dailyUserHourCap: fac.daily_user_hour_cap,
     slotDurationMins: fac.slot_duration_mins || 60,
     isPartitionable: fac.is_partitionable,
     gstMode,
+    gstRate,
     bookingLockMode,
     slotCapacity,
     athleticMeetPublicRate,
     athleticMeetGovtRate,
+    athleticMeetGstRate,
     admissionFeePublicRate,
     admissionFeeGovtRate,
     tournamentPublicRate,
     tournamentGovtRate,
+    tournamentGstRate,
     courtOptions,
   };
 }
@@ -477,12 +499,15 @@ const TOURNAMENT_START_SLOTS = [
 export default function BookingsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { t } = useLanguage();
 
-  const initialCode = normalizeVenueCode(searchParams.get('venue')) ?? 'POLICE_TURF';
+  const initialCode =
+    normalizeVenueCode(searchParams.get('facility') ?? searchParams.get('venue')) ?? 'POLICE_TURF';
   const initialCourtId = normalizePartitionToCourtId(searchParams.get('partition'));
-  const initialParadeMode = normalizeParadeModeParam(searchParams.get('mode'));
+  const rawModeParam = searchParams.get('mode');
+  const initialParadeMode = normalizeParadeModeParam(rawModeParam);
+  const initialBadmintonMode = normalizeBadmintonModeParam(rawModeParam);
   const initialPreferredTime = normalizePreferredTime(searchParams.get('preferredTime'));
 
   const [istClock, setIstClock] = useState(() => getClientIstDateAndMinutes());
@@ -499,6 +524,7 @@ export default function BookingsPage() {
 
   const [facilities, setFacilities] = useState<ApiFacility[]>([]);
   const [loadingFacilities, setLoadingFacilities] = useState<boolean>(true);
+  const [facilitiesError, setFacilitiesError] = useState<string | null>(null);
   const [myBookings, setMyBookings] = useState<ApiSlotBooking[]>([]);
   const [myMemberships, setMyMemberships] = useState<ApiMembership[]>([]);
   const [selectedVenueCode, setSelectedVenueCode] = useState<string>(initialCode);
@@ -506,7 +532,7 @@ export default function BookingsPage() {
   const [paradeActivityMode, setParadeActivityMode] =
     useState<ParadeActivityMode>(initialParadeMode);
   const [badmintonActivityMode, setBadmintonActivityMode] =
-    useState<BadmintonActivityMode>('REGULAR');
+    useState<BadmintonActivityMode>(initialBadmintonMode);
   const [trackSessionChoice, setTrackSessionChoice] = useState<'MORNING' | 'EVENING'>('MORNING');
   const [checkingInTrack, setCheckingInTrack] = useState<boolean>(false);
   const [lastTrackCheckInCode, setLastTrackCheckInCode] = useState<string | null>(null);
@@ -528,13 +554,69 @@ export default function BookingsPage() {
   const [verifyingPayment, setVerifyingPayment] = useState<boolean>(false);
   const pendingReservedBookingRef = useRef<{
     selectionKey: string;
+    ownerUserId: string;
     booking: ApiSlotBooking;
   } | null>(null);
+  const [activePendingHold, setActivePendingHold] = useState<{
+    bookingCode: string;
+    holdExpiresAt: string;
+    selectionKey: string;
+  } | null>(null);
+  const [holdNowMs, setHoldNowMs] = useState<number>(() => Date.now());
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [toastState, setToastState] = useState<{
     message: string;
     kind: 'success' | 'error';
   } | null>(null);
+  const [hideDockForBottomSections, setHideDockForBottomSections] = useState<boolean>(false);
+
+  useEffect(() => {
+    pendingReservedBookingRef.current = null;
+    setActivePendingHold(null);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!activePendingHold) return undefined;
+    const expiryMs = Date.parse(activePendingHold.holdExpiresAt);
+    if (!Number.isFinite(expiryMs) || expiryMs <= Date.now()) {
+      pendingReservedBookingRef.current = null;
+      setActivePendingHold(null);
+      return undefined;
+    }
+    setHoldNowMs(Date.now());
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setHoldNowMs(now);
+      if (now >= expiryMs) {
+        pendingReservedBookingRef.current = null;
+        setActivePendingHold(null);
+        setReloadNonce((n) => n + 1);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activePendingHold]);
+
+  useEffect(() => {
+    const paramVenue = normalizeVenueCode(
+      searchParams.get('facility') ?? searchParams.get('venue'),
+    );
+    const paramPartition = searchParams.get('partition');
+    const paramMode = searchParams.get('mode');
+    const paramTime = searchParams.get('preferredTime');
+    if (paramVenue) {
+      setSelectedVenueCode(paramVenue);
+    }
+    if (paramPartition) {
+      setSelectedCourtId(normalizePartitionToCourtId(paramPartition));
+    }
+    if (paramMode) {
+      setParadeActivityMode(normalizeParadeModeParam(paramMode));
+      setBadmintonActivityMode(normalizeBadmintonModeParam(paramMode));
+    }
+    if (paramTime) {
+      setPreferredTimeHint(normalizePreferredTime(paramTime));
+    }
+  }, [searchParams]);
 
   const handleRetryLoad = () => {
     setReloadNonce((n) => n + 1);
@@ -548,22 +630,35 @@ export default function BookingsPage() {
   };
 
   useEffect(() => {
+    if (authLoading) return undefined;
     let active = true;
     let retryTimer: number | undefined;
+    setLoadingFacilities(true);
+    setFacilitiesError(null);
     const loadFacilities = (attempt: number) => {
       facilitiesApi
         .list()
         .then((res) => {
           if (active) {
             setFacilities(res.facilities);
+            setFacilitiesError(null);
             setLoadingFacilities(false);
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!active) return;
-          if (attempt < 2) {
-            retryTimer = window.setTimeout(() => loadFacilities(attempt + 1), attempt === 0 ? 800 : 1800);
+          const isTransient = !(err instanceof ApiError) || err.status >= 500 || err.status === 0;
+          if (isTransient && attempt < 2) {
+            retryTimer = window.setTimeout(
+              () => loadFacilities(attempt + 1),
+              attempt === 0 ? 800 : 1800,
+            );
           } else {
+            setFacilitiesError(
+              err instanceof ApiError
+                ? err.message
+                : 'Unable to load sports venues right now. Please try again.',
+            );
             setLoadingFacilities(false);
           }
         });
@@ -573,10 +668,10 @@ export default function BookingsPage() {
       active = false;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [user?.id, user?.role, reloadNonce]);
+  }, [authLoading, user?.id, user?.role, reloadNonce]);
 
   useEffect(() => {
-    if (!user) {
+    if (!user?.id) {
       setMyBookings([]);
       setMyMemberships([]);
       return;
@@ -587,25 +682,25 @@ export default function BookingsPage() {
       .then((res) => {
         if (active) setMyBookings(res.bookings);
       })
-      .catch(() => {});
+      .catch(() => { });
     membershipsApi
       .getMy()
       .then((res) => {
         if (active) setMyMemberships(res.memberships);
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user?.id]);
 
   // Build ALL hourly-bookable facilities dynamically (core 3 + any custom Admin-created venues)
-  const venues = useMemo<BookingVenue[]>(() => {
+  const baseVenues = useMemo<BookingVenue[]>(() => {
     const hourlyFacilities = facilities.filter(
       (f) => f.booking_mode !== 'MONTHLY_MEMBERSHIP_ONLY' && f.code !== 'SYNTHETIC_TRACK',
     );
     if (hourlyFacilities.length === 0) {
-      return fallbackBookingVenues;
+      return [];
     }
 
     // Order POLICE_TURF, FOOTBALL_GROUND, BADMINTON_COURT first, then custom venues
@@ -622,37 +717,90 @@ export default function BookingsPage() {
     return sorted.map(mapFacilityToBookingVenue);
   }, [facilities]);
 
-  const activeVenue = venues.find((v) => v.code === selectedVenueCode) ?? venues[0];
+  const isGovtUser = isVerifiedGovtUser(user);
+
+  // Enrich active venue card range dynamically once its live slot pricing has loaded
+  const venues = useMemo<BookingVenue[]>(() => {
+    if (!slotsData?.slots || slotsData.slots.length === 0) {
+      return baseVenues;
+    }
+    return baseVenues.map((v) => {
+      if (v.code !== slotsData.facility.code) return v;
+      const isBadminton = v.code === 'BADMINTON_COURT';
+      const prices = slotsData.slots
+        .flatMap((s) => [
+          isGovtUser
+            ? (s.effective_govt_rate ?? s.effective_public_rate)
+            : s.effective_public_rate,
+          s.effective_half_court_public_rate
+            ? isGovtUser
+              ? (s.effective_half_court_govt_rate ?? s.effective_half_court_public_rate)
+              : s.effective_half_court_public_rate
+            : null,
+        ])
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
+      if (prices.length === 0) return v;
+      const minP = Math.min(...prices);
+      const maxP = Math.max(...prices);
+      const unitLabel = isBadminton ? 'mo' : 'hr';
+      const livePriceLabel =
+        minP < maxP
+          ? `₹${minP.toLocaleString('en-IN')} – ₹${maxP.toLocaleString('en-IN')} / ${unitLabel}`
+          : `₹${maxP.toLocaleString('en-IN')} / ${unitLabel}`;
+      const gstBadge = formatGstBadgeLabel(
+        v.gstRate ?? v.courtOptions[0]?.gstRate ?? 18,
+        slotsData.facility.gst_mode ?? v.gstMode,
+      );
+      const liveRateBanner =
+        v.code === 'FOOTBALL_GROUND'
+          ? `${minP < maxP ? `₹${minP.toLocaleString('en-IN')}–₹${maxP.toLocaleString('en-IN')}` : `₹${maxP.toLocaleString('en-IN')}`}/hr (${gstBadge})`
+          : v.rateBannerText;
+      return {
+        ...v,
+        priceLabel: livePriceLabel,
+        rateBannerText: liveRateBanner,
+      };
+    });
+  }, [baseVenues, slotsData, isGovtUser]);
+
+  const activeBaseVenue = baseVenues.find((v) => v.code === selectedVenueCode) ?? baseVenues[0] ?? null;
+  const hasBaseVenues = baseVenues.length > 0;
+  const activeBaseVenueCode = activeBaseVenue?.code ?? selectedVenueCode;
+
+  const activeVenue = venues.find((v) => v.code === selectedVenueCode) ?? venues[0] ?? null;
   const activeCourt =
-    activeVenue.courtOptions.find((c) => c.id === selectedCourtId) ??
-    activeVenue.courtOptions[0];
+    activeVenue?.courtOptions.find((c) => c.id === selectedCourtId) ??
+    activeVenue?.courtOptions[0] ??
+    null;
 
   useEffect(() => {
-    if (facilities.length === 0) return;
-    if (!activeVenue.courtOptions.some((c) => c.id === selectedCourtId)) {
+    if (!activeBaseVenue || facilities.length === 0) return;
+    if (!activeBaseVenue.courtOptions.some((c) => c.id === selectedCourtId)) {
       setSelectedCourtId('full');
     }
-  }, [facilities.length, activeVenue, selectedCourtId]);
+  }, [facilities.length, activeBaseVenue, selectedCourtId]);
 
-  const activeFacilityCode = activeVenue.code;
-  const activePartition = activeCourt.partition;
+  const activeFacilityCode = activeVenue?.code ?? selectedVenueCode;
+  const activePartition = activeCourt?.partition ?? 'FULL';
 
   useEffect(() => {
+    if (!hasBaseVenues) return undefined;
     let active = true;
     let retryTimer: number | undefined;
     setLoadingSummary(true);
     const loadSummary = (attempt: number) => {
       facilitiesApi
-        .getAvailabilitySummary(activeFacilityCode, todayIso, 7)
+        .getAvailabilitySummary(activeBaseVenueCode, todayIso, 7)
         .then((res) => {
           if (active) {
             setAvailabilitySummary(res);
             setLoadingSummary(false);
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!active) return;
-          if (attempt < 2) {
+          const isTransient = !(err instanceof ApiError) || err.status >= 500 || err.status === 0;
+          if (isTransient && attempt < 2) {
             retryTimer = window.setTimeout(() => loadSummary(attempt + 1), attempt === 0 ? 800 : 1800);
           } else {
             setAvailabilitySummary(null);
@@ -666,9 +814,10 @@ export default function BookingsPage() {
       active = false;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [activeFacilityCode, todayIso, reloadNonce]);
+  }, [hasBaseVenues, activeBaseVenueCode, todayIso, reloadNonce]);
 
   useEffect(() => {
+    if (!hasBaseVenues) return undefined;
     let active = true;
     let retryTimer: number | undefined;
     setLoadingSlots(true);
@@ -676,7 +825,7 @@ export default function BookingsPage() {
     setInlineError(null);
     const loadSlots = (attempt: number) => {
       facilitiesApi
-        .getPublicSlots(activeFacilityCode, selectedDateId)
+        .getPublicSlots(activeBaseVenueCode, selectedDateId)
         .then((res) => {
           if (active) {
             setSlotsData(res);
@@ -705,41 +854,40 @@ export default function BookingsPage() {
       active = false;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [activeFacilityCode, selectedDateId, reloadNonce]);
+  }, [hasBaseVenues, activeBaseVenueCode, selectedDateId, reloadNonce]);
 
   // Sync live operational status & GST/lock modes from both facilities list and slots response
   const effectiveOperationalStatus: FacilityOperationalStatus =
-    slotsData?.facility?.operational_status ?? activeVenue.operationalStatus;
+    slotsData?.facility?.operational_status ?? activeVenue?.operationalStatus ?? 'ACTIVE';
   const effectiveGstMode: BackendGstMode =
-    slotsData?.facility?.gst_mode ?? activeVenue.gstMode;
+    slotsData?.facility?.gst_mode ?? activeVenue?.gstMode ?? 'EXCLUSIVE';
   const effectiveBookingLockMode: BackendBookingLockMode =
-    slotsData?.facility?.booking_lock_mode ?? activeVenue.bookingLockMode;
+    slotsData?.facility?.booking_lock_mode ?? activeVenue?.bookingLockMode ?? 'EXCLUSIVE';
   const effectiveSlotCapacity: number =
-    slotsData?.facility?.slot_capacity ?? activeVenue.slotCapacity;
+    slotsData?.facility?.slot_capacity ?? activeVenue?.slotCapacity ?? 1;
 
-  const effectiveVenue: BookingVenue = useMemo(
-    () => ({
+  const effectiveVenue: BookingVenue | null = useMemo(() => {
+    if (!activeVenue) return null;
+    return {
       ...activeVenue,
       operationalStatus: effectiveOperationalStatus,
       gstMode: effectiveGstMode,
       bookingLockMode: effectiveBookingLockMode,
       slotCapacity: effectiveSlotCapacity,
-    }),
-    [
-      activeVenue,
-      effectiveOperationalStatus,
-      effectiveGstMode,
-      effectiveBookingLockMode,
-      effectiveSlotCapacity,
-    ],
-  );
+    };
+  }, [
+    activeVenue,
+    effectiveOperationalStatus,
+    effectiveGstMode,
+    effectiveBookingLockMode,
+    effectiveSlotCapacity,
+  ]);
 
   const mappedSlots = useMemo<BookingTimeSlot[]>(() => {
-    if (!slotsData?.slots) {
+    if (!slotsData?.slots || !activeCourt || !effectiveVenue) {
       return [];
     }
 
-    const isGovtUser = user?.role === 'GOVT_PERSONNEL';
     const isHalfPartition = activePartition !== 'FULL';
 
     return slotsData.slots.map((slot) => {
@@ -831,10 +979,11 @@ export default function BookingsPage() {
     slotsData,
     activePartition,
     activeCourt,
-    user?.role,
+    isGovtUser,
     effectiveGstMode,
     effectiveBookingLockMode,
     effectiveSlotCapacity,
+    effectiveVenue,
   ]);
 
   const usedHoursOnDate = useMemo(() => {
@@ -863,12 +1012,13 @@ export default function BookingsPage() {
   const isParadeAthleticMeet =
     activeFacilityCode === 'FOOTBALL_GROUND' && paradeActivityMode === 'ATHLETIC_MEET';
 
+  const dailyUserCapValue = effectiveVenue?.dailyUserHourCap ?? 2;
   const maxCapForVenue = isBadmintonRegular
     ? 1
-    : Math.max(1, Math.min(4, effectiveVenue.dailyUserHourCap || 1));
+    : Math.max(1, Math.min(4, dailyUserCapValue || 1));
   const remainingDailyHours = user
-    ? Math.max(0, effectiveVenue.dailyUserHourCap - usedHoursOnDate)
-    : effectiveVenue.dailyUserHourCap;
+    ? Math.max(0, dailyUserCapValue - usedHoursOnDate)
+    : dailyUserCapValue;
 
   // Clamp selectedDurationHours when switching to a venue/date with fewer remaining hours
   useEffect(() => {
@@ -882,6 +1032,7 @@ export default function BookingsPage() {
   const validStartSlotIds = useMemo<Set<string>>(() => {
     const valid = new Set<string>();
     const dur = isBadmintonRegular ? 1 : Math.max(1, selectedDurationHours);
+    const canBookGovtSlot = user?.role === 'STAFF_ADMIN' || isVerifiedGovtUser(user);
     for (let i = 0; i + dur <= mappedSlots.length; i += 1) {
       let ok = true;
       for (let k = 0; k < dur; k += 1) {
@@ -890,7 +1041,7 @@ export default function BookingsPage() {
           ok = false;
           break;
         }
-        if (curr.restrictedToRole === 'GOVT_PERSONNEL' && user?.role !== 'GOVT_PERSONNEL') {
+        if (curr.restrictedToRole === 'GOVT_PERSONNEL' && !canBookGovtSlot) {
           ok = false;
           break;
         }
@@ -904,7 +1055,7 @@ export default function BookingsPage() {
       }
     }
     return valid;
-  }, [mappedSlots, selectedDurationHours, isBadmintonRegular, user?.role]);
+  }, [mappedSlots, selectedDurationHours, isBadmintonRegular, user]);
 
   useEffect(() => {
     const preferredExact = preferredTimeHint
@@ -916,10 +1067,10 @@ export default function BookingsPage() {
     const preferredSessionMatch =
       preferredHour !== null
         ? mappedSlots.find(
-            (s) =>
-              validStartSlotIds.has(s.id) &&
-              (preferredHour < 12 ? s.session === 'morning' : s.session === 'evening'),
-          )
+          (s) =>
+            validStartSlotIds.has(s.id) &&
+            (preferredHour < 12 ? s.session === 'morning' : s.session === 'evening'),
+        )
         : undefined;
     const firstValid = mappedSlots.find((s) => validStartSlotIds.has(s.id));
 
@@ -931,8 +1082,8 @@ export default function BookingsPage() {
 
   const dailyCapReached =
     Boolean(user) &&
-    effectiveVenue.dailyUserHourCap > 0 &&
-    usedHoursOnDate >= effectiveVenue.dailyUserHourCap;
+    dailyUserCapValue > 0 &&
+    usedHoursOnDate >= dailyUserCapValue;
 
   const selectedSlots = useMemo<BookingTimeSlot[]>(() => {
     if (!selectedSlotId || !validStartSlotIds.has(selectedSlotId)) return [];
@@ -969,8 +1120,8 @@ export default function BookingsPage() {
 
     const liveStatus: AvailabilityDayStatus =
       effectiveOperationalStatus !== 'ACTIVE' ||
-      liveTotalCount === 0 ||
-      (liveOpenCount === 0 && liveBlockedCount === liveTotalCount)
+        liveTotalCount === 0 ||
+        (liveOpenCount === 0 && liveBlockedCount === liveTotalCount)
         ? 'UNAVAILABLE'
         : liveOpenCount === 0
           ? 'FULL'
@@ -1043,11 +1194,14 @@ export default function BookingsPage() {
     const morningAvail = mappedSlots.filter(
       (s) => s.session === 'morning' && s.status === 'available',
     ).length;
-    const monthLabel = new Date(`${selectedDateId}T00:00:00Z`).toLocaleDateString('en-IN', {
-      month: 'long',
-      year: 'numeric',
-      timeZone: 'UTC',
-    });
+    const monthLabel = formatIstDate(
+      selectedDateId,
+      {
+        month: 'long',
+        year: 'numeric',
+      },
+      selectedDateId,
+    );
     const isBadminton = activeFacilityCode === 'BADMINTON_COURT';
     const morningTitle = isBadminton ? 'Morning Batches' : bookingPortalMeta.morningTitle;
     const eveningTitle = isBadminton ? 'Evening Batches' : bookingPortalMeta.eveningTitle;
@@ -1077,14 +1231,14 @@ export default function BookingsPage() {
           ? 'Parade Ground'
           : activeFacilityCode === 'BADMINTON_COURT'
             ? 'Indoor Badminton'
-            : activeVenue.name;
+            : activeVenue?.name ?? 'Sports Facility';
     const supportBadge = isBadminton
       ? 'Police Maidan'
       : activeFacilityCode === 'POLICE_TURF'
         ? 'Police Turf'
         : activeFacilityCode === 'FOOTBALL_GROUND' || activeFacilityCode === 'SYNTHETIC_TRACK'
           ? 'Parade Ground'
-          : activeVenue.badge || bookingPortalMeta.supportBadge;
+          : activeVenue?.badge || bookingPortalMeta.supportBadge;
     return {
       ...bookingPortalMeta,
       morningTitle,
@@ -1111,18 +1265,23 @@ export default function BookingsPage() {
     loadingSlots,
     activeFacilityCode,
     effectiveOperationalStatus,
-    activeVenue.name,
-    activeVenue.badge,
+    activeVenue?.name,
+    activeVenue?.badge,
   ]);
 
   const registrant = useMemo<BookingRegistrant>(() => {
     if (!user) return guestBookingRegistrant;
-    const isGovt = user.role === 'GOVT_PERSONNEL';
+    const isGovt = isVerifiedGovtUser(user);
     return {
       name: user.full_name,
       registrantId: `@${user.username}`,
       email: user.email || 'Active Member Account',
-      accountBadge: isGovt ? 'Govt / Police • Concession' : 'General Public',
+      accountBadge:
+        user.role === 'STAFF_ADMIN'
+          ? 'Staff Admin'
+          : isGovt
+            ? 'Govt / Police • Concession'
+            : getUserRoleDisplayLabel(user),
       isGovt,
     };
   }, [user]);
@@ -1143,8 +1302,7 @@ export default function BookingsPage() {
     if (slotsData?.day_of_week !== undefined) {
       return slotsData.day_of_week === 5;
     }
-    const dt = new Date(`${selectedDateId}T00:00:00Z`);
-    return !Number.isNaN(dt.getTime()) && dt.getUTCDay() === 5;
+    return formatIstDate(selectedDateId, { weekday: 'short' }, '') === 'Fri';
   }, [slotsData?.day_of_week, selectedDateId]);
 
   useEffect(() => {
@@ -1164,7 +1322,7 @@ export default function BookingsPage() {
     () =>
       myMemberships.find(
         (m) =>
-          m.status === 'ACTIVE' &&
+          isTrackPassEffectivelyActive(m) &&
           (m.facility?.code === 'SYNTHETIC_TRACK' || !m.facility?.code),
       ) ?? null,
     [myMemberships],
@@ -1296,13 +1454,16 @@ export default function BookingsPage() {
 
   const userBadmintonAdmissionPaid = Boolean(slotsData?.user_badminton_admission_paid);
   const badmintonAdmissionFeeValue = registrant.isGovt
-    ? (effectiveVenue.admissionFeeGovtRate ?? 1000)
-    : (effectiveVenue.admissionFeePublicRate ?? 1000);
+    ? (effectiveVenue?.admissionFeeGovtRate ?? 1000)
+    : (effectiveVenue?.admissionFeePublicRate ?? 1000);
+
+  const athleticMeetGstRate = effectiveVenue?.athleticMeetGstRate ?? activeCourt?.gstRate ?? 18;
+  const tournamentGstRate = effectiveVenue?.tournamentGstRate ?? activeCourt?.gstRate ?? 18;
 
   const customBookingSummary = useMemo<CustomBookingSummaryOverride | null>(() => {
     if (isParadeAthleticMeet) {
-      const pubRent = effectiveVenue.athleticMeetPublicRate ?? 15000;
-      const govRent = effectiveVenue.athleticMeetGovtRate ?? 7500;
+      const pubRent = effectiveVenue?.athleticMeetPublicRate ?? 15000;
+      const govRent = effectiveVenue?.athleticMeetGovtRate ?? 7500;
       const netRent = registrant.isGovt ? govRent : pubRent;
       const deposit = registrant.isGovt ? 2500 : 5000;
       return {
@@ -1312,7 +1473,7 @@ export default function BookingsPage() {
         tierLabel: 'Full-Day Event',
         standardBaseFee: pubRent,
         netRentFee: netRent,
-        gstRatePercent: 18,
+        gstRatePercent: athleticMeetGstRate,
         securityDeposit: deposit,
         isOpen: athleticMeetInspection.isOpen,
         statusBadgeLabel: 'Full Day Open',
@@ -1320,17 +1481,18 @@ export default function BookingsPage() {
     }
 
     if (isBadmintonTournament) {
-      const pubRate = effectiveVenue.tournamentPublicRate ?? 3000;
-      const govRate = effectiveVenue.tournamentGovtRate ?? 2000;
+      const pubRate = effectiveVenue?.tournamentPublicRate ?? 3000;
+      const govRate = effectiveVenue?.tournamentGovtRate ?? 2000;
       const netRate = registrant.isGovt ? govRate : pubRate;
+      const tournGstBadge = formatGstBadgeLabel(tournamentGstRate, effectiveGstMode);
       return {
         modeLabel: 'Tournament Hire (Up to 4 Hours)',
         timeSlotLabel: `${formatTime12h(tournamentStartTime)} – ${formatTime12h(tournamentEndTime)}`,
         durationLabel: `${tournamentDurationHours} ${tournamentDurationHours === 1 ? 'Hour' : 'Hours'} · 11:00 AM – 5:30 PM Window`,
-        tierLabel: 'Incl. 18% GST · No Admission Fee',
+        tierLabel: `${tournGstBadge} · No Admission Fee`,
         standardBaseFee: pubRate,
         netRentFee: netRate,
-        gstRatePercent: 18,
+        gstRatePercent: tournamentGstRate,
         securityDeposit: 0,
         admissionFee: 0,
         isOpen:
@@ -1345,6 +1507,9 @@ export default function BookingsPage() {
     isBadmintonTournament,
     effectiveVenue,
     registrant.isGovt,
+    athleticMeetGstRate,
+    tournamentGstRate,
+    effectiveGstMode,
     athleticMeetInspection.isOpen,
     tournamentStartTime,
     tournamentEndTime,
@@ -1385,7 +1550,7 @@ export default function BookingsPage() {
         : t('Date Has Passed');
     }
     if (dailyCapReached) {
-      return t(`Daily Limit Reached (${effectiveVenue.dailyUserHourCap}h/day)`);
+      return t(`Daily Limit Reached (${dailyUserCapValue}h/day)`);
     }
     if (selectedSlots.length === 0 || !activeSlot || activeSlot.status !== 'available') {
       return selectedDurationHours > 1
@@ -1405,7 +1570,7 @@ export default function BookingsPage() {
     allRegularSlotsPassed,
     isSelectedDateToday,
     dailyCapReached,
-    effectiveVenue.dailyUserHourCap,
+    dailyUserCapValue,
     selectedSlots.length,
     activeSlot,
     selectedDurationHours,
@@ -1432,7 +1597,7 @@ export default function BookingsPage() {
       bookingsApi
         .getMy()
         .then((r) => setMyBookings(r.bookings))
-        .catch(() => {});
+        .catch(() => { });
     } catch (error) {
       const msg =
         error instanceof ApiError
@@ -1482,7 +1647,7 @@ export default function BookingsPage() {
   };
 
   const handleProceedToPayment = async () => {
-    if (reserving || disabledReason) return;
+    if (reserving || disabledReason || !effectiveVenue || !activeCourt) return;
     if (!user) {
       showToast('Please sign in or register first to book a facility slot.');
       navigate('/login', { state: { from: `/bookings?venue=${activeFacilityCode}` } });
@@ -1518,7 +1683,7 @@ export default function BookingsPage() {
       resolvedEndTime = tournamentEndTime;
       resolvedDurationHours = tournamentDurationHours;
       resolvedSessionNote = `Tournament Hire (${tournamentDurationHours} ${tournamentDurationHours === 1 ? 'hr' : 'hrs'} · 11:00 AM – 5:30 PM Window)`;
-      fallbackTierLabel = 'Incl. 18% GST · No Admission Fee';
+      fallbackTierLabel = `${formatGstBadgeLabel(tournamentGstRate, effectiveGstMode)} · No Admission Fee`;
       reservePayload = {
         facility_code: 'BADMINTON_COURT',
         booking_date: selectedDateId,
@@ -1533,6 +1698,9 @@ export default function BookingsPage() {
         setInlineError(
           'Selected consecutive slot window is unavailable. Please choose an open starting hour.',
         );
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          scrollToMobileSummary();
+        }
         return;
       }
       const firstSlot = selectedSlots[0];
@@ -1565,15 +1733,40 @@ export default function BookingsPage() {
       const selectionKey = JSON.stringify(reservePayload);
       let bookingToSettle: ApiSlotBooking;
 
-      if (pendingReservedBookingRef.current?.selectionKey === selectionKey) {
-        bookingToSettle = pendingReservedBookingRef.current.booking;
+      const existingHold = pendingReservedBookingRef.current;
+      const existingHoldExpiryMs = existingHold?.booking.holdExpiresAt
+        ? Date.parse(existingHold.booking.holdExpiresAt)
+        : Number.POSITIVE_INFINITY;
+      const isReusableHold =
+        existingHold !== null &&
+        existingHold.selectionKey === selectionKey &&
+        existingHold.ownerUserId === user.id &&
+        Number.isFinite(existingHoldExpiryMs) &&
+        existingHoldExpiryMs > Date.now();
+
+      if (isReusableHold) {
+        bookingToSettle = existingHold.booking;
       } else {
+        pendingReservedBookingRef.current = null;
+        setActivePendingHold(null);
         const reserveRes = await bookingsApi.reserve(reservePayload);
         bookingToSettle = reserveRes.booking;
         pendingReservedBookingRef.current = {
           selectionKey,
+          ownerUserId: user.id,
           booking: bookingToSettle,
         };
+      }
+
+      if (
+        bookingToSettle.holdExpiresAt &&
+        Date.parse(bookingToSettle.holdExpiresAt) > Date.now()
+      ) {
+        setActivePendingHold({
+          bookingCode: bookingToSettle.booking_code,
+          holdExpiresAt: bookingToSettle.holdExpiresAt,
+          selectionKey,
+        });
       }
 
       const rawSettle = await paymentsApi.settle({
@@ -1588,6 +1781,7 @@ export default function BookingsPage() {
       });
 
       pendingReservedBookingRef.current = null;
+      setActivePendingHold(null);
 
       const rawBreakdown =
         settleRes.receipt?.pricing_breakdown ??
@@ -1621,11 +1815,16 @@ export default function BookingsPage() {
         effectiveGstMode;
 
       const receiptData: BookingReceiptData = {
+        ownerUserId: user.id,
         bookingId: bookingToSettle.id,
         bookingReference:
           settleRes.receipt?.booking_or_pass_code ?? bookingToSettle.booking_code,
         receiptNo: settleRes.receipt?.receipt_no ?? settleRes.payment.receipt_no,
         status: settleRes.slot_booking?.status ?? 'CONFIRMED',
+        paymentStatus: settleRes.payment.status ?? 'SETTLED',
+        hasSettledPayment: true,
+        isHoldExpired: false,
+        holdExpiresAt: null,
         venueName:
           settleRes.receipt?.facility_name ??
           bookingToSettle.facility?.name ??
@@ -1653,7 +1852,7 @@ export default function BookingsPage() {
         gstMode: resolvedReceiptGstMode,
         memberName: user.full_name,
         memberUsername: user.username,
-        userCategory: user.role === 'GOVT_PERSONNEL' ? 'GOVT_PERSONNEL' : 'PUBLIC',
+        userCategory: isVerifiedGovtUser(user) ? 'GOVT_PERSONNEL' : 'PUBLIC',
         paymentMode: settleRes.payment.payment_mode,
         paidAt: settleRes.receipt?.issued_at ?? settleRes.payment.created_at,
         gatewayProvider:
@@ -1682,7 +1881,7 @@ export default function BookingsPage() {
       navigate(`/bookings/ticket?code=${encodeURIComponent(receiptData.bookingReference)}`, {
         state: receiptData,
       });
-      } catch (error) {
+    } catch (error) {
       if (
         error instanceof ApiError &&
         (error.status === 409 ||
@@ -1690,6 +1889,7 @@ export default function BookingsPage() {
           error.errorCode === 'BOOKING_NOT_ELIGIBLE_FOR_PAYMENT')
       ) {
         pendingReservedBookingRef.current = null;
+        setActivePendingHold(null);
       }
       const msg =
         error instanceof ApiError
@@ -1699,25 +1899,28 @@ export default function BookingsPage() {
             : 'Slot reservation or payment failed. Please refresh slots and try again.';
       setInlineError(msg);
       showToast(msg, 'error');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        scrollToMobileSummary();
+      }
 
       // Live refresh slots, 7-day summary, user bookings, and facilities state after any conflict
       facilitiesApi
         .getPublicSlots(activeFacilityCode, selectedDateId)
         .then((res) => setSlotsData(res))
-        .catch(() => {});
+        .catch(() => { });
       facilitiesApi
         .getAvailabilitySummary(activeFacilityCode, todayIso, 7)
         .then((res) => setAvailabilitySummary(res))
-        .catch(() => {});
+        .catch(() => { });
       facilitiesApi
         .list()
         .then((res) => setFacilities(res.facilities))
-        .catch(() => {});
+        .catch(() => { });
       if (user) {
         bookingsApi
           .getMy()
           .then((res) => setMyBookings(res.bookings))
-          .catch(() => {});
+          .catch(() => { });
       }
     } finally {
       setReserving(false);
@@ -1736,13 +1939,13 @@ export default function BookingsPage() {
     const slotSum =
       selectedSlots.length > 0
         ? round2(selectedSlots.reduce((sum, s) => sum + s.hourlyRate, 0))
-        : round2(activeCourt.hourlyRate * selectedDurationHours);
+        : round2((activeCourt?.hourlyRate ?? 0) * selectedDurationHours);
     const admFee =
       isBadmintonRegular && !userBadmintonAdmissionPaid ? badmintonAdmissionFeeValue : 0;
     const gstPct =
       selectedSlots[0] && Number.isFinite(selectedSlots[0].gstRate)
         ? selectedSlots[0].gstRate
-        : activeCourt.gstRate;
+        : (activeCourt?.gstRate ?? 18);
     return computeClientGst(round2(slotSum + admFee), gstPct, effectiveGstMode).totalPayable;
   }, [
     customBookingSummary,
@@ -1795,8 +1998,9 @@ export default function BookingsPage() {
           isPastWindow={athleticMeetInspection.isPastWindow}
           isPastDate={isSelectedDatePast}
           isGovt={registrant.isGovt}
-          publicRent={effectiveVenue.athleticMeetPublicRate ?? 15000}
-          govtRent={effectiveVenue.athleticMeetGovtRate ?? 7500}
+          publicRent={effectiveVenue?.athleticMeetPublicRate ?? 15000}
+          govtRent={effectiveVenue?.athleticMeetGovtRate ?? 7500}
+          gstRatePercent={athleticMeetGstRate}
           isWindowOpen={athleticMeetInspection.isOpen}
           conflictDetails={athleticMeetInspection.conflicts}
           onSelectTomorrow={jumpToTomorrow}
@@ -1813,8 +2017,9 @@ export default function BookingsPage() {
           isSelectionPast={isTournamentPast}
           allWindowsPast={allTournamentWindowsPast}
           isGovt={registrant.isGovt}
-          publicRate={effectiveVenue.tournamentPublicRate ?? 3000}
-          govtRate={effectiveVenue.tournamentGovtRate ?? 2000}
+          publicRate={effectiveVenue?.tournamentPublicRate ?? 3000}
+          govtRate={effectiveVenue?.tournamentGovtRate ?? 2000}
+          gstRatePercent={tournamentGstRate}
           startTime={tournamentStartTime}
           durationHours={tournamentDurationHours}
           onSelectStartTime={handleSelectTournamentStart}
@@ -1846,6 +2051,8 @@ export default function BookingsPage() {
     trackCheckInError,
     registrant.isGovt,
     effectiveVenue,
+    athleticMeetGstRate,
+    tournamentGstRate,
     athleticMeetInspection,
     isTournamentPast,
     allTournamentWindowsPast,
@@ -1855,9 +2062,41 @@ export default function BookingsPage() {
     isTournamentConflicting,
   ]);
 
+  const badmintonDayRateSummary = useMemo<string | null>(() => {
+    if (activeFacilityCode !== 'BADMINTON_COURT' || !activeVenue) return null;
+    const batchFallback = activeVenue.courtOptions[0]?.hourlyRate ?? 1000;
+    const gstPct = activeVenue.gstRate ?? activeVenue.courtOptions[0]?.gstRate ?? 18;
+    const gstBadge = formatGstBadgeLabel(gstPct, effectiveGstMode);
+    const matchingSlots =
+      slotsData?.facility.code === 'BADMINTON_COURT' && slotsData.slots.length > 0
+        ? slotsData.slots
+        : null;
+    if (!matchingSlots) {
+      return `Court 2 Monthly Batch: ₹${batchFallback.toLocaleString('en-IN')}/mo (${gstBadge})`;
+    }
+    const govtSpecialSlot = matchingSlots.find(
+      (s) => s.restricted_to_role === 'GOVT_PERSONNEL',
+    );
+    const regularSlot = matchingSlots.find(
+      (s) => s.restricted_to_role !== 'GOVT_PERSONNEL',
+    );
+    const mainRate = regularSlot
+      ? isGovtUser
+        ? (regularSlot.effective_govt_rate ?? regularSlot.effective_public_rate ?? batchFallback)
+        : (regularSlot.effective_public_rate ?? batchFallback)
+      : batchFallback;
+    if (govtSpecialSlot) {
+      const govtSpecialRate =
+        govtSpecialSlot.effective_govt_rate ?? govtSpecialSlot.effective_public_rate;
+      if (typeof govtSpecialRate === 'number' && Number.isFinite(govtSpecialRate)) {
+        return `Court 2 Monthly Batch: ₹${mainRate.toLocaleString('en-IN')}/mo (Govt ${formatTime12h(govtSpecialSlot.start_time)} ₹${govtSpecialRate.toLocaleString('en-IN')}/mo) · ${gstBadge}`;
+      }
+    }
+    return `Court 2 Monthly Batch: ₹${mainRate.toLocaleString('en-IN')}/mo · ${gstBadge}`;
+  }, [activeFacilityCode, activeVenue, slotsData, effectiveGstMode, isGovtUser]);
+
   const turfDayRateSummary = useMemo<string | null>(() => {
-    if (activeFacilityCode !== 'POLICE_TURF') return null;
-    const isGovtUser = user?.role === 'GOVT_PERSONNEL';
+    if (activeFacilityCode !== 'POLICE_TURF' || !activeVenue) return null;
     const matchingTurfSlots =
       slotsData?.facility.code === 'POLICE_TURF' && slotsData.slots.length > 0
         ? slotsData.slots
@@ -1866,11 +2105,9 @@ export default function BookingsPage() {
       matchingTurfSlots && slotsData?.date === selectedDateId && slotsData.is_weekend !== undefined
         ? Boolean(slotsData.is_weekend)
         : (() => {
-            const dt = new Date(`${selectedDateId}T00:00:00Z`);
-            if (Number.isNaN(dt.getTime())) return false;
-            const dow = dt.getUTCDay();
-            return dow === 0 || dow === 6;
-          })();
+          const dow = formatIstDate(selectedDateId, { weekday: 'short' }, '');
+          return dow === 'Sat' || dow === 'Sun';
+        })();
     const dayLabel = isWeekend ? 'Weekend Rates (Sat–Sun)' : 'Weekday Rates (Mon–Fri)';
 
     const fullCourtFallback =
@@ -1879,11 +2116,8 @@ export default function BookingsPage() {
       activeVenue.courtOptions.find((c) => c.partition === 'HALF_A')?.hourlyRate ?? 750;
 
     if (!matchingTurfSlots) {
-      const gstSuffix =
-        effectiveGstMode === 'INCLUSIVE' ? 'Incl. 18% GST' : '+18% GST';
-      return isWeekend
-        ? `${dayLabel}: ₹500–₹3,000 Full · ₹375–₹1,500 Half (${gstSuffix})`
-        : `${dayLabel}: ₹450–₹3,000 Full · ₹350–₹1,500 Half (${gstSuffix})`;
+      const gstBadge = formatGstBadgeLabel(activeCourt?.gstRate ?? 18, effectiveGstMode);
+      return `${dayLabel}: ₹${fullCourtFallback.toLocaleString('en-IN')} Full · ₹${halfCourtFallback.toLocaleString('en-IN')} Half (${gstBadge})`;
     }
 
     const fullRates = matchingTurfSlots
@@ -1897,8 +2131,8 @@ export default function BookingsPage() {
       .map((s) =>
         isGovtUser
           ? (s.effective_half_court_govt_rate ??
-              s.effective_half_court_public_rate ??
-              halfCourtFallback)
+            s.effective_half_court_public_rate ??
+            halfCourtFallback)
           : (s.effective_half_court_public_rate ?? halfCourtFallback),
       )
       .filter((n): n is number => Number.isFinite(n));
@@ -1912,7 +2146,7 @@ export default function BookingsPage() {
     const resolvedGstPct =
       (isGovtUser ? firstSlot?.effective_govt_gst_percent : firstSlot?.effective_gst_percent) ??
       firstSlot?.effective_gst_percent ??
-      activeCourt.gstRate ??
+      activeCourt?.gstRate ??
       18;
     const gstSuffix =
       effectiveGstMode === 'INCLUSIVE'
@@ -1927,22 +2161,21 @@ export default function BookingsPage() {
     return `${dayLabel}: ${fmtRange(minFull, maxFull)} Full · ${fmtRange(minHalf, maxHalf)} Half (${gstSuffix})`;
   }, [
     activeFacilityCode,
+    activeVenue,
     slotsData,
     selectedDateId,
-    user?.role,
+    isGovtUser,
     effectiveGstMode,
-    activeVenue.courtOptions,
-    activeCourt.gstRate,
+    activeCourt?.gstRate,
   ]);
 
   const selectedTurfSlotPartitionRates = useMemo<{ fullRate: number; halfRate: number } | null>(() => {
-    if (activeFacilityCode !== 'POLICE_TURF') return null;
+    if (activeFacilityCode !== 'POLICE_TURF' || !activeVenue) return null;
     if (!activeSlot || activeSlot.status !== 'available') return null;
     if (slotsData?.facility.code !== 'POLICE_TURF') return null;
     const rawSlot = slotsData.slots.find((s) => s.start_time === activeSlot.startTime);
     if (!rawSlot) return null;
 
-    const isGovtUser = user?.role === 'GOVT_PERSONNEL';
     const fullFallback =
       activeVenue.courtOptions.find((c) => c.partition === 'FULL')?.hourlyRate ?? 1000;
     const halfFallback =
@@ -1956,19 +2189,79 @@ export default function BookingsPage() {
     const halfRate = round2(
       isGovtUser
         ? (rawSlot.effective_half_court_govt_rate ??
-            rawSlot.effective_half_court_public_rate ??
-            halfFallback)
+          rawSlot.effective_half_court_public_rate ??
+          halfFallback)
         : (rawSlot.effective_half_court_public_rate ?? halfFallback),
     );
     return { fullRate, halfRate };
-  }, [activeFacilityCode, activeSlot, slotsData, user?.role, activeVenue.courtOptions]);
+  }, [activeFacilityCode, activeSlot, slotsData, isGovtUser, activeVenue]);
+
+  const activeHoldCountdown = useMemo(() => {
+    if (!activePendingHold) return null;
+    const expiryMs = Date.parse(activePendingHold.holdExpiresAt);
+    if (!Number.isFinite(expiryMs)) return null;
+    const remainingMs = expiryMs - holdNowMs;
+    if (remainingMs <= 0) return null;
+    const totalSecs = Math.ceil(remainingMs / 1000);
+    const mins = String(Math.floor(totalSecs / 60)).padStart(2, '0');
+    const secs = String(totalSecs % 60).padStart(2, '0');
+    const expiresAtIstLabel = formatIstTime(activePendingHold.holdExpiresAt, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return {
+      bookingCode: activePendingHold.bookingCode,
+      remainingLabel: `${mins}:${secs} left · IST`,
+      expiresAtIstLabel,
+    };
+  }, [activePendingHold, holdNowMs]);
 
   const scrollToMobileSummary = () => {
     const el = document.getElementById('booking-summary');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el?.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'start' });
   };
 
-  if (loadingFacilities && facilities.length === 0) {
+  useEffect(() => {
+    if (
+      isParadeWalkingTrack ||
+      authLoading ||
+      (loadingFacilities && facilities.length === 0) ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      setHideDockForBottomSections(false);
+      return undefined;
+    }
+
+    const summaryEl = document.getElementById('booking-summary');
+    const footerEl = document.querySelector('.kcp-portal-footer');
+    if (!summaryEl && !footerEl) {
+      setHideDockForBottomSections(false);
+      return undefined;
+    }
+
+    let summaryVisible = false;
+    let footerVisible = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === summaryEl) summaryVisible = entry.isIntersecting;
+          if (entry.target === footerEl) footerVisible = entry.isIntersecting;
+        }
+        setHideDockForBottomSections(summaryVisible || footerVisible);
+      },
+      { threshold: 0.05 },
+    );
+
+    if (summaryEl) observer.observe(summaryEl);
+    if (footerEl) observer.observe(footerEl);
+    return () => observer.disconnect();
+  }, [isParadeWalkingTrack, authLoading, loadingFacilities, facilities.length]);
+
+  if (authLoading || (loadingFacilities && facilities.length === 0)) {
     return (
       <PageLoader
         kind="wave"
@@ -1977,9 +2270,38 @@ export default function BookingsPage() {
     );
   }
 
+  if (!effectiveVenue || !activeCourt) {
+    return (
+      <div className="bookings-page-container flex flex-col w-full text-[#0F172A] antialiased">
+        <div className="w-full max-w-[720px] mx-auto px-4 md:px-6 py-16">
+          <PortalErrorState
+            variant="card"
+            tone="error"
+            title={t('Unable to Load Sports Venues')}
+            description={
+              facilitiesError ??
+              t('Live venue tariffs and slot schedules could not be loaded right now.')
+            }
+            onRetry={handleRetryLoad}
+            retryLabel={t('Try Again')}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bookings-page-container flex flex-col w-full text-[#0F172A] antialiased">
       <div className="relative w-full max-w-[1200px] mx-auto px-4 md:px-6 pt-4 md:pt-7 pb-28 lg:pb-14 flex flex-col gap-5 md:gap-6">
+        {facilitiesError && (
+          <PortalErrorState
+            variant="banner"
+            tone="error"
+            description={facilitiesError}
+            onRetry={handleRetryLoad}
+            retryLabel={t('Try Again')}
+          />
+        )}
         {/* Editorial Header Context & Live Sync Pill */}
         <header className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="flex flex-col gap-2">
@@ -2014,14 +2336,12 @@ export default function BookingsPage() {
             ) : (
               <span className="relative flex h-2 w-2">
                 <span
-                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-70 ${
-                    effectiveOperationalStatus === 'ACTIVE' ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
+                  className={`animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full opacity-70 ${effectiveOperationalStatus === 'ACTIVE' ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
                 />
                 <span
-                  className={`relative inline-flex rounded-full h-2 w-2 ${
-                    effectiveOperationalStatus === 'ACTIVE' ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
+                  className={`relative inline-flex rounded-full h-2 w-2 ${effectiveOperationalStatus === 'ACTIVE' ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
                 />
               </span>
             )}
@@ -2049,6 +2369,7 @@ export default function BookingsPage() {
             setInlineError(null);
           }}
           turfRateSummaryText={turfDayRateSummary}
+          badmintonRateSummaryText={badmintonDayRateSummary}
           selectedSlotPartitionRates={selectedTurfSlotPartitionRates}
         />
 
@@ -2060,21 +2381,19 @@ export default function BookingsPage() {
               to="/membership"
               className="bookings-rise group rounded-[18px] bg-gradient-to-r from-[#EFF5FF] via-white to-[#F0FDF4] border border-[#DCE8FE] hover:border-[#165DF5]/45 px-4 sm:px-5 py-3 shadow-[0_6px_18px_-12px_rgba(22,93,245,0.22)] flex items-center justify-between gap-3 transition-all"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 <span className="w-8 h-8 rounded-xl bg-[#165DF5]/10 text-[#165DF5] flex items-center justify-center shrink-0">
                   <Footprints className="w-4 h-4" strokeWidth={2.1} />
                 </span>
-                <p className="text-[12.5px] sm:text-[13px] font-medium text-[#1E293B] truncate">
+                <p className="text-[12.5px] sm:text-[13px] font-medium text-[#1E293B] sm:truncate leading-snug">
                   Walking or running?{' '}
                   <span className="font-bold text-[#165DF5] group-hover:underline">
                     Enroll in the 6-Month Synthetic Track Pass
                   </span>{' '}
-                  (5:30–9:00 AM &amp; 6:00–9:00 PM){' '}
-                  <span className="inline-block font-bold text-[#165DF5] transition-transform group-hover:translate-x-0.5">
-                    →
-                  </span>
+                  (5:30–9:00 AM &amp; 6:00–9:00 PM)
                 </p>
               </div>
+              <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0 transition-transform group-hover:translate-x-0.5" />
             </Link>
           )}
 
@@ -2092,9 +2411,9 @@ export default function BookingsPage() {
             dailyCapInfo={
               user && !isParadeWalkingTrack && !isParadeAthleticMeet && !isBadmintonTournament
                 ? {
-                    usedHours: usedHoursOnDate,
-                    capHours: effectiveVenue.dailyUserHourCap,
-                  }
+                  usedHours: usedHoursOnDate,
+                  capHours: effectiveVenue.dailyUserHourCap,
+                }
                 : null
             }
             maxDurationHours={maxCapForVenue}
@@ -2103,6 +2422,7 @@ export default function BookingsPage() {
             onSelectDuration={handleSelectDuration}
             showDurationSelector={!isBadmintonRegular}
             userRole={user?.role ?? null}
+            isVerifiedGovt={isGovtUser}
             customWorkspaceContent={customWorkspaceContent}
             dates={datesWithAvailability}
             selectedDateId={selectedDateId}
@@ -2143,6 +2463,7 @@ export default function BookingsPage() {
               reserving={reserving}
               disabledReason={disabledReason}
               inlineError={inlineError}
+              activeHoldCountdown={activeHoldCountdown}
               customSummary={customBookingSummary}
               badmintonAdmissionFee={isBadmintonRegular ? badmintonAdmissionFeeValue : 0}
               badmintonAdmissionAlreadyPaid={isBadmintonRegular && userBadmintonAdmissionPaid}
@@ -2153,69 +2474,67 @@ export default function BookingsPage() {
       </div>
 
       {/* Sticky Mobile Booking Checkout Dock (hidden on Walking Track shared info mode) */}
-      {!isParadeWalkingTrack && (
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 px-3 pb-3 pt-2 bg-gradient-to-t from-[#F7F9FC] via-[#F7F9FC]/95 to-transparent pointer-events-none">
-        <div className="pointer-events-auto max-w-[600px] mx-auto rounded-[20px] bg-white/95 backdrop-blur-2xl border border-slate-200/90 shadow-[0_14px_36px_-10px_rgba(15,23,42,0.22)] px-3.5 py-2.5 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={scrollToMobileSummary}
-            className="min-w-0 text-left flex flex-col"
-          >
-            <span className="text-[11px] font-semibold text-[#64748B] truncate tabular-nums">
-              {selectedRangeSummaryLabel
-                ? `${activeDate.dayShort} ${activeDate.dateNum} · ${selectedRangeSummaryLabel}${
-                    !customBookingSummary && selectedSlots.length > 1 ? ` (${selectedSlots.length}h)` : ''
+      {!isParadeWalkingTrack &&
+        Boolean(customBookingSummary || activeSlot) &&
+        !hideDockForBottomSections && (
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#F7F9FC] via-[#F7F9FC]/95 to-transparent pointer-events-none">
+          <div className="pointer-events-auto max-w-[600px] mx-auto rounded-[20px] bg-white/95 backdrop-blur-md md:backdrop-blur-2xl border border-slate-200/90 shadow-[0_14px_36px_-10px_rgba(15,23,42,0.22)] px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={scrollToMobileSummary}
+              className="min-w-0 text-left flex flex-col items-start"
+            >
+              <span className="text-[11px] font-semibold text-[#64748B] truncate max-w-full tabular-nums">
+                {selectedRangeSummaryLabel
+                  ? `${activeDate.dayShort} ${activeDate.dateNum} · ${selectedRangeSummaryLabel}${!customBookingSummary && selectedSlots.length > 1 ? ` (${selectedSlots.length}h)` : ''
                   }`
-                : activeVenue.name}
-            </span>
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-display text-[19px] font-extrabold text-[#165DF5] tabular-nums leading-tight">
+                  : activeVenue.name}
+              </span>
+              <span className="font-display text-[17px] min-[390px]:text-[19px] font-extrabold text-[#165DF5] tabular-nums leading-tight">
                 ₹{mobileSummaryTotal.toLocaleString('en-IN', {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
                 })}
               </span>
-              <span className="text-[10.5px] font-semibold text-[#475569] underline underline-offset-2">
+              <span className="text-[11px] font-semibold text-[#475569] underline underline-offset-2 mt-0.5">
                 {t('Breakdown')}
               </span>
-            </div>
-          </button>
+            </button>
 
-          <button
-            type="button"
-            disabled={
-              Boolean(disabledReason) ||
-              reserving ||
-              (!customBookingSummary && !activeSlot)
-            }
-            onClick={handleProceedToPayment}
-            className={`btn-primary !h-10 px-4 text-[13px] inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap ${
-              Boolean(disabledReason) ||
-              reserving ||
-              (!customBookingSummary && !activeSlot)
+            <button
+              type="button"
+              disabled={
+                Boolean(disabledReason) ||
+                reserving ||
+                (!customBookingSummary && !activeSlot)
+              }
+              onClick={handleProceedToPayment}
+              className={`btn-primary !h-11 min-h-[44px] px-4 text-[13px] inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap ${Boolean(disabledReason) ||
+                reserving ||
+                (!customBookingSummary && !activeSlot)
                 ? 'opacity-55 cursor-not-allowed'
                 : ''
-            }`}
-          >
-            {reserving ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{t('Confirming...')}</span>
-              </>
-            ) : disabledReason ? (
-              <>
-                <Lock className="w-3.5 h-3.5" />
-                <span className="max-w-[130px] truncate">{disabledReason}</span>
-              </>
-            ) : (
-              <>
-                <span>{t('Confirm & Pay')}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
+                }`}
+            >
+              {reserving ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{t('Confirming...')}</span>
+                </>
+              ) : disabledReason ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  <span className="max-w-[130px] truncate">{disabledReason}</span>
+                </>
+              ) : (
+                <>
+                  <span>{t('Confirm & Pay')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
       )}
 
       {/* Interactive Toast Feedback */}

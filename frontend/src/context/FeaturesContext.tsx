@@ -13,14 +13,38 @@ const DEFAULT_FEATURES_STATE: FeaturesContextValue = {
 
 const FeaturesContext = createContext<FeaturesContextValue>(DEFAULT_FEATURES_STATE);
 
+type FeatureFlagsResponse = Awaited<ReturnType<typeof configApi.getFeatures>>;
+let cachedFeatures: FeatureFlagsResponse | null = null;
+let inFlightFeaturesPromise: Promise<FeatureFlagsResponse> | null = null;
+
+function loadFeaturesOnce(): Promise<FeatureFlagsResponse> {
+  if (cachedFeatures) {
+    return Promise.resolve(cachedFeatures);
+  }
+  if (!inFlightFeaturesPromise) {
+    inFlightFeaturesPromise = configApi
+      .getFeatures()
+      .then((flags) => {
+        cachedFeatures = flags;
+        return flags;
+      })
+      .finally(() => {
+        inFlightFeaturesPromise = null;
+      });
+  }
+  return inFlightFeaturesPromise;
+}
+
 export function FeaturesProvider({ children }: { children: ReactNode }) {
-  const [bookingRefundsEnabled, setBookingRefundsEnabled] = useState(false);
-  const [featuresLoaded, setFeaturesLoaded] = useState(false);
+  const [bookingRefundsEnabled, setBookingRefundsEnabled] = useState(
+    () => Boolean(cachedFeatures?.bookingRefundsEnabled),
+  );
+  const [featuresLoaded, setFeaturesLoaded] = useState(() => Boolean(cachedFeatures));
 
   useEffect(() => {
+    if (cachedFeatures) return undefined;
     let active = true;
-    configApi
-      .getFeatures()
+    loadFeaturesOnce()
       .then((flags) => {
         if (!active) return;
         setBookingRefundsEnabled(Boolean(flags?.bookingRefundsEnabled));

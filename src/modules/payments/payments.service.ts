@@ -16,7 +16,9 @@ import { getPaymentProviderConfig } from '../../services/payments';
 import { AuthenticatedUser } from '../../types/express';
 import { AppError } from '../../utils/AppError';
 import { recordAuditLog } from '../../utils/auditLogger';
+import { addCalendarMonthsUtc } from '../../utils/membershipRenewal';
 import { generateUnifiedGstReceiptId } from '../../utils/sequenceIds';
+import { isVerifiedGovtUser, resolveEffectiveUserCategory } from '../../utils/userAccess';
 import {
   buildPricingBreakdown,
   computeGstAmounts,
@@ -166,6 +168,7 @@ async function executeSettlementTransaction(
                 username: true,
                 full_name: true,
                 role: true,
+                govtVerificationStatus: true,
               },
             },
           },
@@ -180,6 +183,7 @@ async function executeSettlementTransaction(
                 username: true,
                 full_name: true,
                 role: true,
+                govtVerificationStatus: true,
               },
             },
           },
@@ -237,13 +241,21 @@ async function executeSettlementTransaction(
       );
     }
 
-    const userRole = membership.user?.role ?? UserRole.PUBLIC;
-    const userCategory =
-      userRole === UserRole.GOVT_PERSONNEL
-        ? UserCategory.GOVT_PERSONNEL
-        : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(membership.user);
 
     const isPoliceWaiver = Boolean((membership as any).is_police_waiver);
+    if (
+      isPoliceWaiver &&
+      !isVerifiedGovtUser(membership.user) &&
+      !membership.reviewed_by_officer_id &&
+      !(paymentMode === PaymentMode.OFFICE_RECEIPT && actor.role === UserRole.STAFF_ADMIN)
+    ) {
+      throw new AppError(
+        'Police fee waiver requires Admin verification and approval before activation.',
+        403,
+        'POLICE_WAIVER_APPROVAL_REQUIRED'
+      );
+    }
     const [sixMonthTariff, sixMonthPublicTariff, monthlyTariff, monthlyPublicTariff] =
       await Promise.all([
         membership.duration_months === 6
@@ -370,8 +382,7 @@ async function executeSettlementTransaction(
 
     const todayStr = getTodayIstDateStr();
     const startDate = parseDateOnly(todayStr);
-    const endDate = new Date(startDate);
-    endDate.setUTCMonth(endDate.getUTCMonth() + membership.duration_months);
+    const endDate = addCalendarMonthsUtc(startDate, membership.duration_months);
 
     const existingPendingMembershipPayment =
       typeof (tx.payment as any).findFirst === 'function'
@@ -500,6 +511,7 @@ async function executeSettlementTransaction(
               username: true,
               full_name: true,
               role: true,
+              govtVerificationStatus: true,
             },
           },
         },
@@ -514,6 +526,7 @@ async function executeSettlementTransaction(
               username: true,
               full_name: true,
               role: true,
+              govtVerificationStatus: true,
             },
           },
         },
@@ -571,11 +584,7 @@ async function executeSettlementTransaction(
     );
   }
 
-  const userRole = booking.user?.role ?? UserRole.PUBLIC;
-  const userCategory =
-    userRole === UserRole.GOVT_PERSONNEL
-      ? UserCategory.GOVT_PERSONNEL
-      : UserCategory.PUBLIC;
+  const userCategory = resolveEffectiveUserCategory(booking.user);
   const bookingType =
     booking.court_partition === CourtPartition.FULL
       ? BookingType.FULL_COURT
@@ -872,8 +881,14 @@ async function executeSettlementTransaction(
  */
 async function enrichPaymentRecords(
   payments: any[],
-  options: { userRoleOverride?: UserRole; stripAdminFields?: boolean } = {}
+  options: {
+    userRoleOverride?: UserRole;
+    userCategoryOverride?: UserCategory;
+    stripAdminFields?: boolean;
+    stripRefundFields?: boolean;
+  } = {}
 ) {
+  const stripRefundFields = options.stripRefundFields ?? !isBookingRefundsEnabled();
   return Promise.all(
     payments.map(async (p) => {
       const sanitizedPayment = {
@@ -881,20 +896,21 @@ async function enrichPaymentRecords(
         gatewayProvider: p.gatewayProvider ?? null,
         gatewayOrderId: p.gatewayOrderId ?? null,
         gatewayPaymentId: p.gatewayPaymentId ?? null,
-        gatewayRefundId: p.gatewayRefundId ?? null,
+        gatewayRefundId: stripRefundFields ? null : (p.gatewayRefundId ?? null),
         refundedAmount:
-          p.refundedAmount !== null && p.refundedAmount !== undefined
+          !stripRefundFields && p.refundedAmount !== null && p.refundedAmount !== undefined
             ? Number(p.refundedAmount).toFixed(2)
             : null,
-        refundStatus: normalizePaymentRefundStatus(p.refundStatus),
-        refundedAt: p.refundedAt ?? null,
+        refundStatus: stripRefundFields ? null : normalizePaymentRefundStatus(p.refundStatus),
+        refundedAt: stripRefundFields ? null : (p.refundedAt ?? null),
       };
-      const resolvedRole =
-        options.userRoleOverride ?? sanitizedPayment.user?.role ?? UserRole.PUBLIC;
       const userCategory =
-        resolvedRole === UserRole.GOVT_PERSONNEL
-          ? UserCategory.GOVT_PERSONNEL
-          : UserCategory.PUBLIC;
+        options.userCategoryOverride ??
+        (options.userRoleOverride
+          ? options.userRoleOverride === UserRole.GOVT_PERSONNEL
+            ? UserCategory.GOVT_PERSONNEL
+            : UserCategory.PUBLIC
+          : resolveEffectiveUserCategory(sanitizedPayment.user));
 
       const taxableSubtotal = round2(Number(p.base_amount ?? 0));
       const gstAmount = round2(Number(p.gst_amount ?? 0));
@@ -1209,8 +1225,9 @@ export class PaymentsService {
     );
 
     const enriched = await enrichPaymentRecords(visiblePayments, {
-      userRoleOverride: user.role,
+      userCategoryOverride: resolveEffectiveUserCategory(user),
       stripAdminFields: true,
+      stripRefundFields: !isBookingRefundsEnabled(),
     });
     return { payments: enriched };
   }

@@ -20,6 +20,7 @@ import {
   type MemberOnboardingFields,
 } from '@/api/client';
 import { clearIdCardCache } from '@/utils/idCardCache';
+import { clearUserSessionCaches } from '@/utils/userAccess';
 import { useLanguage } from '@/context/LanguageContext';
 import { PageLoader } from '@/components/ui/PageLoader';
 
@@ -98,6 +99,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const userRef = useRef<AuthUser | null>(null);
+  const lastUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    if (lastUserIdRef.current !== null && lastUserIdRef.current !== nextUserId) {
+      clearUserSessionCaches();
+    }
+    lastUserIdRef.current = nextUserId;
+  }, [user?.id]);
 
   const applyMeSnapshot = useCallback(
     (data: {
@@ -117,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       if (userRef.current && userRef.current.id !== mergedUser.id) {
         clearIdCardCache();
+        clearUserSessionCaches();
       }
       userRef.current = mergedUser;
       setUser(mergedUser);
@@ -129,6 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearSessionState = useCallback(() => {
     clearIdCardCache();
+    clearUserSessionCaches();
     userRef.current = null;
     setUser(null);
     setMembershipSummary(null);
@@ -153,6 +165,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return merged;
       } catch (error) {
         clearSessionState();
+        if (
+          hadActiveUser &&
+          error instanceof ApiError &&
+          error.status === 403 &&
+          (error.errorCode === 'ACCOUNT_BANNED' || error.errorCode === 'ACCOUNT_SUSPENDED')
+        ) {
+          setSessionExpiredMessage(error.message);
+          return null;
+        }
         if (
           options?.markExpiredIfSignedOut &&
           hadActiveUser &&
@@ -179,9 +200,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (active) {
           applyMeSnapshot(data);
         }
-      } catch {
+      } catch (err) {
         if (active) {
           clearSessionState();
+          if (
+            err instanceof ApiError &&
+            err.status === 403 &&
+            (err.errorCode === 'ACCOUNT_BANNED' || err.errorCode === 'ACCOUNT_SUSPENDED')
+          ) {
+            setSessionExpiredMessage(err.message);
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -193,11 +221,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [applyMeSnapshot, clearSessionState]);
 
-  // Automatically clear stale UI state and prompt clean re-login if any authenticated API call returns 401
+  // Automatically clear stale UI state and prompt clean re-login if any authenticated API call returns 401 or ACCOUNT_BANNED/SUSPENDED
   useEffect(() => {
     return subscribeUnauthorizedSession((error) => {
       if (userRef.current !== null) {
         clearSessionState();
+        if (
+          error.status === 403 &&
+          (error.errorCode === 'ACCOUNT_BANNED' || error.errorCode === 'ACCOUNT_SUSPENDED')
+        ) {
+          setSessionExpiredMessage(error.message);
+          return;
+        }
         setSessionExpiredMessage(
           error.errorCode === 'SESSION_REVOKED'
             ? 'Your session was revoked or replaced by another sign-in. Please sign in again.'
@@ -214,7 +249,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const revalidateLiveCookie = () => {
       if (!userRef.current) return;
       const now = Date.now();
-      if (now - lastCheckMs < 1500) return;
+      if (now - lastCheckMs < 5000) return;
       lastCheckMs = now;
       void refreshUser({ markExpiredIfSignedOut: true });
     };
@@ -276,14 +311,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSessionExpiredMessage(null);
       broadcastAuthSessionChange();
       return merged;
-    } catch {
+    } catch (verifyError) {
+      if (verifyError instanceof ApiError && verifyError.status === 401) {
+        clearSessionState();
+        throw new ApiError(
+          'Your account was created, but your browser did not retain the login session cookie. Please allow cookies for this site and sign in.',
+          401,
+          'SESSION_COOKIE_NOT_PERSISTED'
+        );
+      }
+      if (
+        verifyError instanceof ApiError &&
+        verifyError.status === 403 &&
+        (verifyError.errorCode === 'ACCOUNT_BANNED' || verifyError.errorCode === 'ACCOUNT_SUSPENDED')
+      ) {
+        clearSessionState();
+        setSessionExpiredMessage(verifyError.message);
+        throw verifyError;
+      }
       userRef.current = data.user;
       setUser(data.user);
       setSessionExpiredMessage(null);
       broadcastAuthSessionChange();
       return data.user;
     }
-  }, [applyMeSnapshot]);
+  }, [applyMeSnapshot, clearSessionState]);
 
   const updateProfile = useCallback(async (payload: UpdateProfilePayload): Promise<AuthUser> => {
     const data = await authApi.updateProfile(payload);

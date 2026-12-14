@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -23,12 +23,14 @@ import type {
   FacilityOperationalStatus,
 } from '@/api/client';
 import { DotMatrix } from '@/components/ui/DotMatrix';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { useLanguage } from '@/context/LanguageContext';
 import type {
   BookingDateOption,
   BookingPortalMeta,
   BookingTimeSlot,
 } from '@/types/bookings';
+import { formatIstDate, shiftIstIsoDate } from '@/utils/istDate';
 
 interface SlotSelectionWorkspaceProps {
   meta: BookingPortalMeta;
@@ -46,6 +48,7 @@ interface SlotSelectionWorkspaceProps {
   onSelectDuration?: (hours: number) => void;
   showDurationSelector?: boolean;
   userRole?: BackendUserRole | null;
+  isVerifiedGovt?: boolean;
   customWorkspaceContent?: ReactNode;
   dates: BookingDateOption[];
   selectedDateId: string;
@@ -63,13 +66,7 @@ interface SlotSelectionWorkspaceProps {
 }
 
 function addDaysToIso(isoDate: string, delta: number): string {
-  const dt = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  dt.setDate(dt.getDate() + delta);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return shiftIstIsoDate(isoDate, delta);
 }
 
 function formatTime12hSimple(hhmm: string): string {
@@ -81,13 +78,45 @@ function formatTime12hSimple(hhmm: string): string {
   return `${String(hour12).padStart(2, '0')}:${mStr ?? '00'} ${suffix}`;
 }
 
+function parse12hParts(hhmm: string): { hour12: number; mins: string; suffix: 'AM' | 'PM' } | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return null;
+  const h = Number.parseInt(match[1], 10);
+  const mins = match[2];
+  if (!Number.isFinite(h)) return null;
+  const normalizedH = h % 24;
+  const suffix = normalizedH >= 12 ? 'PM' : 'AM';
+  const hour12 = normalizedH % 12 || 12;
+  return { hour12, mins, suffix };
+}
+
+function formatCompactMobileTimeRange(
+  startTime: string,
+  endTime: string,
+  fallback: string,
+): string {
+  const start = parse12hParts(startTime);
+  const end = parse12hParts(endTime);
+  if (!start || !end) return fallback;
+  if (start.suffix === end.suffix) {
+    return `${start.hour12}:${start.mins}–${end.hour12}:${end.mins} ${end.suffix}`;
+  }
+  const startPart =
+    start.mins === '00' ? `${start.hour12} ${start.suffix}` : `${start.hour12}:${start.mins} ${start.suffix}`;
+  const endPart =
+    end.mins === '00' ? `${end.hour12} ${end.suffix}` : `${end.hour12}:${end.mins} ${end.suffix}`;
+  return `${startPart}–${endPart}`;
+}
+
 function formatShortCustomDate(isoDate: string): string {
-  const dt = new Date(`${isoDate}T00:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  return dt.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-  });
+  return formatIstDate(
+    isoDate,
+    {
+      day: 'numeric',
+      month: 'short',
+    },
+    isoDate,
+  );
 }
 
 function getAvailabilityDotClasses(
@@ -158,6 +187,7 @@ export function SlotSelectionWorkspace({
   onSelectDuration,
   showDurationSelector = true,
   userRole = null,
+  isVerifiedGovt,
   customWorkspaceContent = null,
   dates,
   selectedDateId,
@@ -174,7 +204,6 @@ export function SlotSelectionWorkspace({
   onDismissPreferredTimeHint,
 }: SlotSelectionWorkspaceProps) {
   const { t } = useLanguage();
-  const dateInputRef = useRef<HTMLInputElement | null>(null);
   const morningSlots = slots.filter((s) => s.session === 'morning');
   const eveningSlots = slots.filter((s) => s.session === 'evening');
   const formatSlotRate = (rate: number) => `₹${rate.toLocaleString('en-IN')}`;
@@ -203,21 +232,6 @@ export function SlotSelectionWorkspace({
     onSelectDate(addDaysToIso(selectedDateId, 1));
   };
 
-  const handleOpenDatePicker = () => {
-    const input = dateInputRef.current;
-    if (!input) return;
-    if (typeof input.showPicker === 'function') {
-      try {
-        input.showPicker();
-        return;
-      } catch {
-        // Fall through to focus/click
-      }
-    }
-    input.focus();
-    input.click();
-  };
-
   const preferredSlotMatch = preferredTimeHint
     ? slots.find((s) => s.startTime === preferredTimeHint)
     : undefined;
@@ -241,16 +255,26 @@ export function SlotSelectionWorkspace({
       !isVenueUnavailable &&
       (validStartSlotIds ? validStartSlotIds.has(slot.id) : true);
 
+    const compactTimeLabel = formatCompactMobileTimeRange(
+      slot.startTime,
+      slot.endTime,
+      slot.timeLabel,
+    );
+    const renderTimeLabel = (className: string) => (
+      <span className={`${className} whitespace-nowrap truncate`}>
+        <span className="sm:hidden">{compactTimeLabel}</span>
+        <span className="hidden sm:inline">{slot.timeLabel}</span>
+      </span>
+    );
+
     if (slot.status === 'blocked_maintenance') {
       return (
         <div
           key={slot.id}
           title={slot.operationalReason ?? slot.operationalLabel ?? 'Blocked for Maintenance'}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-amber-50/85 border border-amber-200/90 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-amber-50/85 border border-amber-200/90 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-amber-900/80 tabular-nums tracking-[-0.01em]">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-amber-900/80 tabular-nums tracking-[-0.01em]')}
           <div className="flex flex-col gap-0.5 mt-1">
             <div className="flex items-center gap-1.5 text-amber-800">
               <Wrench className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
@@ -273,11 +297,9 @@ export function SlotSelectionWorkspace({
         <div
           key={slot.id}
           title={slot.operationalReason ?? slot.operationalLabel ?? 'Reserved for Department'}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-indigo-50/85 border border-indigo-200/90 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-indigo-50/85 border border-indigo-200/90 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-indigo-900/80 tabular-nums tracking-[-0.01em]">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-indigo-900/80 tabular-nums tracking-[-0.01em]')}
           <div className="flex flex-col gap-0.5 mt-1">
             <div className="flex items-center gap-1.5 text-indigo-800">
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
@@ -299,11 +321,9 @@ export function SlotSelectionWorkspace({
       return (
         <div
           key={slot.id}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-100/85 border border-slate-200/80 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] opacity-75 select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-100/85 border border-slate-200/80 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden opacity-75 select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-[#64748B] tabular-nums tracking-[-0.01em]">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-[#64748B] tabular-nums tracking-[-0.01em]')}
           <div className="flex items-center gap-1.5 text-[#64748B]">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
             <span className="text-[10.5px] sm:text-[11px] font-semibold truncate">
@@ -321,11 +341,9 @@ export function SlotSelectionWorkspace({
         <div
           key={slot.id}
           title={t('This session has already started or passed (IST).')}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-50/90 border border-slate-200/75 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] opacity-65 select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-50/90 border border-slate-200/75 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden opacity-65 select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-[#94A3B8] tabular-nums tracking-[-0.01em] line-through decoration-slate-300">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-[#94A3B8] tabular-nums tracking-[-0.01em] line-through decoration-slate-300')}
           <div className="flex items-center justify-between gap-1.5 mt-1">
             <span className="inline-flex items-center gap-1.5 text-[#94A3B8]">
               <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
@@ -343,11 +361,9 @@ export function SlotSelectionWorkspace({
         <div
           key={slot.id}
           title={slot.operationalLabel || t('Payment in Progress (Held)')}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-amber-50/80 border border-amber-200/85 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-amber-50/80 border border-amber-200/85 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-amber-900/80 tabular-nums tracking-[-0.01em]">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-amber-900/80 tabular-nums tracking-[-0.01em]')}
           <div className="flex items-center gap-1.5 text-amber-800 mt-1">
             <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600" strokeWidth={2.1} />
             <span className="text-[10.5px] sm:text-[11px] font-semibold truncate">
@@ -362,11 +378,9 @@ export function SlotSelectionWorkspace({
       return (
         <div
           key={slot.id}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-100/80 border border-slate-200/75 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] opacity-75 select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-100/80 border border-slate-200/75 flex flex-col justify-between min-h-[86px] sm:min-h-[88px] overflow-hidden opacity-75 select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-[#94A3B8] tabular-nums tracking-[-0.01em]">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-[#94A3B8] tabular-nums tracking-[-0.01em]')}
           <div className="flex items-center gap-1.5 text-[#94A3B8]">
             <Lock className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
             <span className="text-[11px] sm:text-[11.5px] font-medium truncate">
@@ -380,7 +394,10 @@ export function SlotSelectionWorkspace({
     const resolvedRate = Number.isFinite(slot.hourlyRate) ? slot.hourlyRate : hourlyRate;
     const slotRateFormatted = formatSlotRate(resolvedRate);
     const isGovtRestrictedSlot = slot.restrictedToRole === 'GOVT_PERSONNEL';
-    const isBlockedByRoleRestriction = isGovtRestrictedSlot && userRole !== 'GOVT_PERSONNEL';
+    const canBookGovtSlot =
+      userRole === 'STAFF_ADMIN' ||
+      (isVerifiedGovt !== undefined ? isVerifiedGovt : userRole === 'GOVT_PERSONNEL');
+    const isBlockedByRoleRestriction = isGovtRestrictedSlot && !canBookGovtSlot;
     const isBatchSharedSlot =
       slot.bookingLockMode === 'SHARED_CAPACITY' && Boolean(slot.minBatchMembers);
     const tierBadgeText = isGovtRestrictedSlot
@@ -394,31 +411,35 @@ export function SlotSelectionWorkspace({
           : null;
 
     if (isBlockedByRoleRestriction) {
+      const gstBadgeText =
+        slot.gstMode === 'INCLUSIVE'
+          ? `incl. ${slot.gstRate}% GST`
+          : `+ ${slot.gstRate}% GST`;
       return (
         <div
           key={slot.id}
-          title={t('5:30 PM – 7:00 PM batch is reserved exclusively for Government Employees at ₹600/month (incl. 18% GST).')}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-indigo-50/75 border border-indigo-200/85 flex flex-col justify-between min-h-[96px] select-none cursor-not-allowed"
+          title={t(
+            `5:30 PM – 7:00 PM batch is reserved exclusively for Government Employees at ${slotRateFormatted}/month (${gstBadgeText}).`,
+          )}
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-indigo-50/75 border border-indigo-200/85 flex flex-col justify-between min-h-[96px] overflow-hidden select-none cursor-not-allowed"
         >
-          <div className="flex flex-col gap-1">
-            <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-indigo-950/80 tabular-nums tracking-[-0.01em] whitespace-nowrap">
-              {slot.timeLabel}
-            </span>
+          <div className="flex flex-col gap-1 min-w-0">
+            {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-indigo-950/80 tabular-nums tracking-[-0.01em]')}
             <span className="self-start inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold">
               <Lock className="w-2.5 h-2.5 shrink-0" />
               {t('Govt Employees Only')}
             </span>
           </div>
           <div className="flex items-center justify-between gap-1.5 w-full mt-1.5 text-indigo-800">
-            <span className="text-[12px] font-bold tabular-nums">
+            <span className="text-[11.5px] sm:text-[12px] font-bold tabular-nums whitespace-nowrap">
               {slotRateFormatted}/mo
             </span>
-            {isBatchSharedSlot && (
-              <span className="text-[10px] font-medium tabular-nums text-indigo-700/85 truncate">
-                {slot.bookedCount}/{slot.maxCapacity} enrolled · Min {slot.minBatchMembers} to activate
-              </span>
-            )}
           </div>
+          {isBatchSharedSlot && (
+            <span className="text-[10px] font-medium tabular-nums text-indigo-700/85 mt-1 leading-snug">
+              {slot.bookedCount}/{slot.maxCapacity} enrolled · Min {slot.minBatchMembers} to activate
+            </span>
+          )}
         </div>
       );
     }
@@ -433,16 +454,14 @@ export function SlotSelectionWorkspace({
           onClick={() => {
             if (canStartDurationHere) onSelectSlot(slot.id);
           }}
-          className={`relative px-3 sm:px-3.5 py-2.5 rounded-[14px] border text-white flex flex-col justify-between min-h-[88px] sm:min-h-[92px] text-left transition-all duration-200 active:scale-[0.99] ${
+          className={`relative px-2.5 sm:px-3.5 py-2.5 rounded-[14px] border text-white flex flex-col justify-between min-h-[88px] sm:min-h-[92px] overflow-hidden text-left transition-all duration-200 active:scale-[0.99] ${
             isRangeStart
               ? 'bg-[#165DF5] border-[#0F49C7] shadow-[0_10px_24px_-8px_rgba(22,93,245,0.48),inset_0_1px_0_rgba(255,255,255,0.2)]'
               : 'bg-[#2563EB] border-[#1D4ED8] shadow-[0_8px_18px_-8px_rgba(22,93,245,0.36)] ring-2 ring-[#165DF5]/20'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5 w-full">
-            <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-white tabular-nums tracking-[-0.01em] whitespace-nowrap">
-              {slot.timeLabel}
-            </span>
+          <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+            {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-white tabular-nums tracking-[-0.01em] min-w-0')}
             {isMultiRange ? (
               <span className="bookings-pop px-1.5 h-[18px] rounded-full bg-white text-[#165DF5] text-[10px] font-extrabold inline-flex items-center justify-center shrink-0 tabular-nums">
                 {rangePositionIndex + 1}/{orderedSelectedSlots.length}
@@ -453,7 +472,7 @@ export function SlotSelectionWorkspace({
               </span>
             )}
           </div>
-          <div className="flex items-center justify-between gap-1.5 w-full mt-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 w-full mt-1.5">
             {tierBadgeText ? (
               <span
                 className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-full text-[9.5px] sm:text-[10px] font-semibold truncate max-w-[92px] sm:max-w-[125px] ${getMemberTierPillClasses(
@@ -464,7 +483,7 @@ export function SlotSelectionWorkspace({
                 {tierBadgeText}
               </span>
             ) : (
-              <span className="text-[11px] sm:text-[11.5px] text-blue-100 font-medium truncate">
+              <span className="text-[11px] sm:text-[11.5px] text-blue-100 font-medium truncate min-w-0">
                 {isMultiRange
                   ? isRangeStart
                     ? t('Start hour')
@@ -472,7 +491,7 @@ export function SlotSelectionWorkspace({
                   : slot.sessionTag}
               </span>
             )}
-            <span className="text-[12.5px] sm:text-[13px] font-bold text-white tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-[11.5px] sm:text-[13px] font-bold text-white tabular-nums whitespace-nowrap shrink-0">
               {slotRateFormatted}
               {isBatchSharedSlot ? '/mo' : ''}
             </span>
@@ -491,13 +510,11 @@ export function SlotSelectionWorkspace({
         <div
           key={slot.id}
           title={t(`Cannot start a ${selectedDurationHours}-hour consecutive booking here (overlaps a booked/blocked hour or closing time).`)}
-          className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-50/90 border border-dashed border-slate-200 flex flex-col justify-between min-h-[88px] sm:min-h-[92px] opacity-65 select-none cursor-not-allowed"
+          className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-slate-50/90 border border-dashed border-slate-200 flex flex-col justify-between min-h-[88px] sm:min-h-[92px] overflow-hidden opacity-65 select-none cursor-not-allowed"
         >
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-[#64748B] tabular-nums tracking-[-0.01em] whitespace-nowrap">
-            {slot.timeLabel}
-          </span>
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-[#64748B] tabular-nums tracking-[-0.01em]')}
           <div className="flex items-center justify-between gap-1.5 w-full mt-1.5">
-            <span className="text-[11.5px] font-semibold text-[#64748B] tabular-nums">
+            <span className="text-[11.5px] font-semibold text-[#64748B] tabular-nums shrink-0">
               {slotRateFormatted}
             </span>
             <span className="text-[10px] font-semibold text-[#94A3B8] truncate">
@@ -513,12 +530,10 @@ export function SlotSelectionWorkspace({
         key={slot.id}
         type="button"
         onClick={() => onSelectSlot(slot.id)}
-        className="px-3 sm:px-3.5 py-2.5 rounded-[14px] bg-white border border-slate-200/90 hover:border-[#165DF5]/70 hover:shadow-[0_8px_20px_-10px_rgba(22,93,245,0.26)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-h-[88px] sm:min-h-[92px] text-left group active:scale-[0.99]"
+        className="px-2.5 sm:px-3.5 py-2.5 rounded-[14px] bg-white border border-slate-200/90 hover:border-[#165DF5]/70 hover:shadow-[0_8px_20px_-10px_rgba(22,93,245,0.26)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-h-[88px] sm:min-h-[92px] overflow-hidden text-left group active:scale-[0.99]"
       >
-        <div className="flex flex-col gap-1 w-full">
-          <span className="text-[11.5px] sm:text-[12.5px] font-semibold text-[#0F172A] group-hover:text-[#165DF5] transition-colors tabular-nums tracking-[-0.01em] whitespace-nowrap">
-            {slot.timeLabel}
-          </span>
+        <div className="flex flex-col gap-1 w-full min-w-0">
+          {renderTimeLabel('text-[11px] sm:text-[12.5px] font-semibold text-[#0F172A] group-hover:text-[#165DF5] transition-colors tabular-nums tracking-[-0.01em]')}
           {tierBadgeText && (
             <span
               className={`self-start inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-full text-[9.5px] sm:text-[10px] font-semibold truncate max-w-full ${getMemberTierPillClasses(
@@ -530,8 +545,8 @@ export function SlotSelectionWorkspace({
             </span>
           )}
         </div>
-        <div className="flex items-center justify-between gap-1.5 w-full mt-1.5">
-          <span className="text-[12px] sm:text-[12.5px] font-bold text-[#0F172A] tabular-nums whitespace-nowrap">
+        <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-1 w-full mt-1.5">
+          <span className="text-[11.5px] sm:text-[12.5px] font-bold text-[#0F172A] tabular-nums whitespace-nowrap">
             {slotRateFormatted}
             {isBatchSharedSlot ? '/mo' : ''}
           </span>
@@ -609,9 +624,14 @@ export function SlotSelectionWorkspace({
               )}
 
               {/* Compact Calendar Date Picker Button for dates further out */}
-              <div className="relative">
+              <div
+                className={`relative inline-flex items-center justify-center min-h-[44px] sm:min-h-[36px] px-3 rounded-full border text-[12px] font-semibold transition-all focus-within:ring-2 focus-within:ring-[#165DF5]/40 ${
+                  isCustomDateSelected
+                    ? 'bg-[#165DF5] border-[#0F49C7] text-white shadow-[0_6px_16px_-4px_rgba(22,93,245,0.45)]'
+                    : 'bg-white border-slate-200/90 text-[#334155] hover:border-[#165DF5]/60 hover:text-[#165DF5]'
+                }`}
+              >
                 <input
-                  ref={dateInputRef}
                   type="date"
                   min={minDateIso}
                   value={selectedDateId}
@@ -621,38 +641,30 @@ export function SlotSelectionWorkspace({
                     }
                   }}
                   aria-label="Pick a specific date"
-                  className="sr-only"
+                  className="absolute inset-0 z-10 opacity-0 w-full h-full cursor-pointer text-[16px]"
                 />
-                <button
-                  type="button"
-                  onClick={handleOpenDatePicker}
-                  className={`h-9 px-3 rounded-full border text-[12px] font-semibold inline-flex items-center gap-1.5 transition-all ${
-                    isCustomDateSelected
-                      ? 'bg-[#165DF5] border-[#0F49C7] text-white shadow-[0_6px_16px_-4px_rgba(22,93,245,0.45)]'
-                      : 'bg-white border-slate-200/90 text-[#334155] hover:border-[#165DF5]/60 hover:text-[#165DF5]'
-                  }`}
-                >
+                <span className="pointer-events-none inline-flex items-center gap-1.5">
                   <CalendarRange className="w-3.5 h-3.5 shrink-0" />
                   <span className="tabular-nums">
                     {isCustomDateSelected
                       ? formatShortCustomDate(selectedDateId)
                       : t('More Dates')}
                   </span>
-                </button>
+                </span>
               </div>
 
               {/* Month & Day Stepper Pill */}
-              <div className="flex items-center gap-1.5 bg-slate-100/90 border border-slate-200/80 pl-3.5 pr-1.5 py-1 rounded-full">
+              <div className="flex items-center gap-1.5 bg-slate-100/90 border border-slate-200/80 pl-3 pr-1 py-0.5 rounded-full">
                 <span className="text-[13px] font-semibold text-[#0F172A] tabular-nums">
                   {meta.calendarMonthLabel}
                 </span>
-                <div className="flex items-center gap-0.5 ml-1">
+                <div className="flex items-center gap-1 ml-1">
                   <button
                     type="button"
                     aria-label="Previous day"
                     onClick={handlePrevDate}
                     disabled={!canStepPrev}
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent transition-all"
+                    className="w-9 h-9 sm:w-7 sm:h-7 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-white disabled:opacity-35 disabled:hover:bg-transparent transition-all"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
@@ -660,7 +672,7 @@ export function SlotSelectionWorkspace({
                     type="button"
                     aria-label="Next day"
                     onClick={handleNextDate}
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-white transition-all"
+                    className="w-9 h-9 sm:w-7 sm:h-7 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-white transition-all"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
@@ -670,7 +682,8 @@ export function SlotSelectionWorkspace({
           </div>
 
           {/* Horizontal 7-Day Date Strip (swipeable single row on mobile, 7-column grid on sm+) */}
-          <div className="flex sm:grid sm:grid-cols-7 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1 -mx-1 px-1 sm:mx-0 sm:px-0 sm:pb-0">
+          <div className="relative">
+            <div className="flex sm:grid sm:grid-cols-7 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory pt-1.5 pb-4 -my-1.5 -mx-1 px-1 scroll-px-1 sm:mx-0 sm:px-0 sm:pt-1 sm:pb-2 sm:my-0">
             {dates.map((date) => {
               const isSelected = date.id === selectedDateId;
               const dotClass = getAvailabilityDotClasses(date.availabilityStatus, isSelected);
@@ -718,6 +731,11 @@ export function SlotSelectionWorkspace({
                 </button>
               );
             })}
+            </div>
+            <div
+              aria-hidden="true"
+              className="sm:hidden pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-white/95 to-transparent"
+            />
           </div>
 
           {/* Subtle Availability Dot Legend + Custom Date Indicator */}
@@ -799,7 +817,7 @@ export function SlotSelectionWorkspace({
                           ? t(`Exceeds your remaining daily cap (${remainingDailyHours} hr left)`)
                           : `${hrs} ${hrs === 1 ? 'hour' : 'hours'}`
                       }
-                      className={`h-8 px-3 rounded-full text-[12px] font-semibold transition-all tabular-nums ${
+                      className={`h-10 sm:h-8 px-3.5 sm:px-3 rounded-full text-[12px] font-semibold transition-all tabular-nums ${
                         isActive
                           ? 'bg-[#165DF5] text-white shadow-[0_4px_12px_-2px_rgba(22,93,245,0.42)]'
                           : exceedsRemaining
@@ -840,7 +858,7 @@ export function SlotSelectionWorkspace({
               <button
                 type="button"
                 onClick={() => onSelectDate(resolvedTomorrowIso)}
-                className="btn-primary !h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                className="btn-primary !h-10 sm:!h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
               >
                 <span>{t('Jump to Tomorrow')}</span>
                 <ChevronRight className="w-4 h-4" />
@@ -863,7 +881,7 @@ export function SlotSelectionWorkspace({
                   type="button"
                   aria-label="Dismiss rebooking hint"
                   onClick={onDismissPreferredTimeHint}
-                  className="w-6 h-6 rounded-full hover:bg-[#165DF5]/10 text-[#0F50DC] flex items-center justify-center shrink-0 transition"
+                  className="w-9 h-9 sm:w-7 sm:h-7 rounded-full hover:bg-[#165DF5]/10 text-[#0F50DC] flex items-center justify-center shrink-0 transition"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -890,30 +908,25 @@ export function SlotSelectionWorkspace({
                 {t('Loading live time slots...')}
               </span>
             </div>
+          ) : slots.length === 0 && slotsError ? (
+            <PortalErrorState
+              variant="card"
+              tone="error"
+              title={t('Unable to load live schedule right now')}
+              description={slotsError}
+              onRetry={onRetryLoad}
+              retryLabel={t('Retry Loading Schedule')}
+            />
           ) : slots.length === 0 ? (
             <div className="py-10 text-center rounded-[16px] bg-slate-50 border border-slate-200/80 px-4 flex flex-col items-center gap-2">
               <p className="font-display text-[15px] font-bold text-[#0F172A]">
-                {slotsError
-                  ? t('Unable to load live schedule right now')
-                  : isBadmintonVenue
-                    ? t('No 90-minute batches scheduled for this date')
-                    : t('No hourly slots scheduled for this date')}
+                {isBadmintonVenue
+                  ? t('No 90-minute batches scheduled for this date')
+                  : t('No hourly slots scheduled for this date')}
               </p>
               <p className="text-[13px] text-[#64748B]">
-                {slotsError
-                  ? slotsError
-                  : t('Try selecting another date or another active sports venue.')}
+                {t('Try selecting another date or another active sports venue.')}
               </p>
-              {slotsError && onRetryLoad && (
-                <button
-                  type="button"
-                  onClick={onRetryLoad}
-                  className="btn-primary !h-9 px-4 text-[12.5px] mt-1 inline-flex items-center gap-1.5"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{t('Retry Loading Schedule')}</span>
-                </button>
-              )}
             </div>
           ) : (
             <>
@@ -921,8 +934,8 @@ export function SlotSelectionWorkspace({
               {morningSlots.length > 0 && (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200/70 text-amber-600 flex items-center justify-center">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200/70 text-amber-600 flex items-center justify-center shrink-0">
                         <Sun className="w-4 h-4" strokeWidth={2} />
                       </span>
                       <span className="font-display text-[15.5px] font-bold text-[#0F172A] tracking-[-0.015em]">
@@ -951,8 +964,8 @@ export function SlotSelectionWorkspace({
               {eveningSlots.length > 0 && (
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200/70 text-indigo-600 flex items-center justify-center">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-200/70 text-indigo-600 flex items-center justify-center shrink-0">
                         <Moon className="w-4 h-4" strokeWidth={2} />
                       </span>
                       <span className="font-display text-[15.5px] font-bold text-[#0F172A] tracking-[-0.015em]">

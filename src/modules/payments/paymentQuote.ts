@@ -27,6 +27,10 @@ import {
   type PricingBreakdownSnapshot,
 } from '../../utils/pricingSnapshot';
 import { formatDateOnly } from '../../utils/time';
+import {
+  isVerifiedGovtUser,
+  resolveEffectiveUserCategory,
+} from '../../utils/userAccess';
 
 export type PaymentQuoteTxClient = Pick<
   typeof prisma,
@@ -225,6 +229,7 @@ export async function resolveOnlineSettlementQuote(
                 full_name: true,
                 email: true,
                 role: true,
+                govtVerificationStatus: true,
                 photo_data_url: true,
               },
             },
@@ -245,6 +250,7 @@ export async function resolveOnlineSettlementQuote(
                 full_name: true,
                 email: true,
                 role: true,
+                govtVerificationStatus: true,
                 photo_data_url: true,
               },
             },
@@ -303,13 +309,20 @@ export async function resolveOnlineSettlementQuote(
       );
     }
 
-    const userRole = membership.user?.role ?? UserRole.PUBLIC;
-    const userCategory =
-      userRole === UserRole.GOVT_PERSONNEL
-        ? UserCategory.GOVT_PERSONNEL
-        : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(membership.user);
 
     const isPoliceWaiver = Boolean((membership as any).is_police_waiver);
+    if (
+      isPoliceWaiver &&
+      !isVerifiedGovtUser(membership.user) &&
+      !membership.reviewed_by_officer_id
+    ) {
+      throw new AppError(
+        'Police fee waiver requires Admin verification and approval before activation.',
+        403,
+        'POLICE_WAIVER_APPROVAL_REQUIRED'
+      );
+    }
     const [sixMonthTariff, sixMonthPublicTariff, monthlyTariff, monthlyPublicTariff] =
       await Promise.all([
         membership.duration_months === 6
@@ -462,6 +475,7 @@ export async function resolveOnlineSettlementQuote(
               full_name: true,
               email: true,
               role: true,
+              govtVerificationStatus: true,
             },
           },
         },
@@ -478,6 +492,7 @@ export async function resolveOnlineSettlementQuote(
               full_name: true,
               email: true,
               role: true,
+              govtVerificationStatus: true,
             },
           },
         },
@@ -535,11 +550,7 @@ export async function resolveOnlineSettlementQuote(
     );
   }
 
-  const userRole = booking.user?.role ?? UserRole.PUBLIC;
-  const userCategory =
-    userRole === UserCategory.GOVT_PERSONNEL
-      ? UserCategory.GOVT_PERSONNEL
-      : UserCategory.PUBLIC;
+  const userCategory = resolveEffectiveUserCategory(booking.user);
   const bookingType =
     booking.court_partition === CourtPartition.FULL
       ? BookingType.FULL_COURT

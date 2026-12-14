@@ -40,11 +40,11 @@ export default function PrivacyPolicyPage() {
           </p>
         </div>
 
-        <div className="p-6 sm:p-8 flex flex-col gap-5">
+        <div className="p-4 sm:p-8 flex flex-col gap-5">
           {/* Information Collected */}
-          <div className="rounded-2xl bg-[#EFF5FF]/85 border border-blue-200/90 p-5 flex items-start gap-3.5">
+          <div className="rounded-2xl bg-[#EFF5FF]/85 border border-blue-200/90 p-3.5 sm:p-5 flex items-start gap-3.5">
             <Database className="w-5 h-5 text-[#165DF5] shrink-0 mt-0.5" />
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-[15.5px] font-bold text-[#0F172A]">
                 {t('1. Information Collected')}
               </h2>
@@ -118,9 +118,14 @@ export default function PrivacyPolicyPage() {
               <strong className="text-[#0F172A] font-semibold">
                 {t('5. Contact & Data Inquiries:')}
               </strong>{' '}
-              {t(
-                'Kannur City Police Sports Complex, Police Parade Ground, Kannur, Kerala · Office Desk: 0497-2763333 (Monday – Saturday, 09:30 AM – 05:00 PM IST).',
-              )}
+              {t('Kannur City Police Sports Complex, Police Parade Ground, Kannur, Kerala · Office Desk:')}{' '}
+              <a
+                href="tel:04972763333"
+                className="font-semibold text-[#165DF5] hover:underline tabular-nums"
+              >
+                0497-2763333
+              </a>{' '}
+              {t('(Monday – Saturday, 09:30 AM – 05:00 PM IST).')}
             </p>
           </div>
 

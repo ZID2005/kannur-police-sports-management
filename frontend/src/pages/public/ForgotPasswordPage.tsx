@@ -90,8 +90,8 @@ export default function ForgotPasswordPage() {
       <div className="ambient-glow-tr" aria-hidden="true" />
       <div className="ambient-glow-bl" aria-hidden="true" />
 
-      <div className="auth-shell-frame relative z-10 w-full max-w-[540px] p-6 sm:p-9">
-        <div className="flex items-center justify-between gap-3 mb-6">
+      <div className="auth-shell-frame relative z-10 w-full max-w-[540px] p-5 sm:p-9">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <Link
             to="/login"
             className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors group"
@@ -204,7 +204,13 @@ export default function ForgotPasswordPage() {
 
             <div className="mt-6 pt-5 border-t border-slate-200/80 text-[12.5px] text-[#64748B]">
               {t('Need in-person assistance? Contact the Sports Complex Desk at')}{' '}
-              <span className="font-semibold text-[#334155]">{config.desk_phone}</span>.
+              <a
+                href={`tel:${(config.desk_phone ?? '0497-2763333').match(/[\d-]+/)?.[0]?.replace(/-/g, '') || '04972763333'}`}
+                className="font-semibold text-[#165DF5] hover:underline tabular-nums"
+              >
+                {config.desk_phone}
+              </a>
+              .
             </div>
           </div>
         ) : (
@@ -231,7 +237,12 @@ export default function ForgotPasswordPage() {
                     {t('Sports Cell Desk Helpline')}
                   </p>
                   <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5">
-                    {config?.desk_phone}
+                    <a
+                      href={`tel:${(config?.desk_phone ?? '0497-2763333').match(/[\d-]+/)?.[0]?.replace(/-/g, '') || '04972763333'}`}
+                      className="text-[#165DF5] hover:underline tabular-nums"
+                    >
+                      {config?.desk_phone}
+                    </a>
                   </p>
                 </div>
               </div>

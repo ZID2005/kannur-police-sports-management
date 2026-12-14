@@ -44,6 +44,15 @@ function getFutureDateIst(daysAhead: number): string {
   return formatDateOnly(dt);
 }
 
+function getFutureWeekdayIst(minDaysAhead: number): string {
+  const dt = parseDateOnly(getTodayIstDateStr());
+  dt.setUTCDate(dt.getUTCDate() + minDaysAhead);
+  while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  return formatDateOnly(dt);
+}
+
 async function loginAs(username: string, password: string): Promise<string[]> {
   const res = await request(app).post('/api/auth/login').send({ username, password });
   expect(res.status).toBe(200);
@@ -117,8 +126,8 @@ describe('User Notifications Feed (GET /api/notifications & POST /api/notificati
     expect(initialNotifs.body.data.unreadCount).toBe(0);
     expect(initialNotifs.body.data.notifications).toEqual([]);
 
-    // 1. Arjun books & pays for a future slot, then cancels -> REFUND_INITIATED notification
-    const bookingDate1 = getFutureDateIst(5);
+    // 1. Arjun books & pays for a future weekday slot, then cancels -> REFUND_INITIATED notification
+    const bookingDate1 = getFutureWeekdayIst(5);
     const res1 = await request(app)
       .post('/api/bookings/reserve')
       .set('Cookie', arjunCookies)
@@ -263,7 +272,10 @@ describe('User Notifications Feed (GET /api/notifications & POST /api/notificati
       (n: any) => n.type === 'BOOKING_CANCELLED_BY_ADMIN' && n.bookingCode === booking2.booking_code
     );
     expect(blockNotif).toBeTruthy();
-    expect(blockNotif.message).toContain('District Police Parade Rehearsal');
+    expect(blockNotif.message).not.toContain('District Police Parade Rehearsal');
+    expect(blockNotif.message).toContain(
+      'official department schedule update or maintenance block'
+    );
     expect(blockNotif.read).toBe(false);
   });
 

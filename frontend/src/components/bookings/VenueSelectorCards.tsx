@@ -15,6 +15,7 @@ import {
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
 import { useLanguage } from '@/context/LanguageContext';
 import type { BookingCourtOption, BookingVenue } from '@/types/bookings';
+import { formatGstBadgeLabel } from '@/utils/gstCalc';
 
 export type ParadeActivityMode = 'FOOTBALL' | 'WALKING_TRACK' | 'ATHLETIC_MEET';
 export type BadmintonActivityMode = 'REGULAR' | 'TOURNAMENT_HIRE';
@@ -30,6 +31,7 @@ interface VenueSelectorCardsProps {
   badmintonActivityMode?: BadmintonActivityMode;
   onSelectBadmintonActivityMode?: (mode: BadmintonActivityMode) => void;
   turfRateSummaryText?: string | null;
+  badmintonRateSummaryText?: string | null;
   selectedSlotPartitionRates?: { fullRate: number; halfRate: number } | null;
 }
 
@@ -44,6 +46,7 @@ export function VenueSelectorCards({
   badmintonActivityMode = 'REGULAR',
   onSelectBadmintonActivityMode,
   turfRateSummaryText = null,
+  badmintonRateSummaryText = null,
   selectedSlotPartitionRates = null,
 }: VenueSelectorCardsProps) {
   const { t } = useLanguage();
@@ -67,15 +70,17 @@ export function VenueSelectorCards({
     }
 
     if (paradeActivityMode === 'ATHLETIC_MEET') {
+      const meetGstPct = activeVenue.athleticMeetGstRate ?? activeVenue.gstRate ?? 18;
+      const meetGstBadge = formatGstBadgeLabel(meetGstPct, activeVenue.gstMode);
       return {
         rateBannerText: t('Full Day Event Hire · 9:00 AM – 6:00 PM'),
         policyBadge: t('Full-Day Event'),
-        operatingHoursText: t(`Public ₹${meetPub}/day (+18% GST + ₹5,000 deposit) • Govt ₹${meetGov}/day (+18% GST + ₹2,500 deposit)`),
+        operatingHoursText: t(`Public ₹${meetPub}/day (${meetGstBadge} + ₹5,000 deposit) • Govt ₹${meetGov}/day (${meetGstBadge} + ₹2,500 deposit)`),
       };
     }
 
     return {
-      rateBannerText: t('₹1,500–₹5,000/hr (+ 18% GST)'),
+      rateBannerText: activeVenue.rateBannerText,
       policyBadge: t(`Max ${activeVenue.dailyUserHourCap} hrs/day`),
       operatingHoursText: t(`Operating Hours: 6:00 AM – 10:00 PM (Closed Fridays until 10:00 AM) • Max ${activeVenue.dailyUserHourCap} hrs/day`),
     };
@@ -83,20 +88,23 @@ export function VenueSelectorCards({
 
   const badmintonHeaderCopy = (() => {
     if (activeVenue.code !== 'BADMINTON_COURT') return null;
-    const batchRate = (activeVenue.courtOptions[0]?.hourlyRate ?? 1000).toLocaleString('en-IN');
     const pubTourn = (activeVenue.tournamentPublicRate ?? 3000).toLocaleString('en-IN');
     const govTourn = (activeVenue.tournamentGovtRate ?? 2000).toLocaleString('en-IN');
+    const tournGstBadge = formatGstBadgeLabel(
+      activeVenue.tournamentGstRate ?? activeVenue.gstRate ?? 18,
+      activeVenue.gstMode,
+    );
 
     if (badmintonActivityMode === 'TOURNAMENT_HIRE') {
       return {
-        rateBannerText: t(`Tournament Hire: ₹${pubTourn} Public / ₹${govTourn} Govt · Incl. 18% GST`),
+        rateBannerText: t(`Tournament Hire: ₹${pubTourn} Public / ₹${govTourn} Govt · ${tournGstBadge}`),
         policyBadge: t('Up to 4 Hours · No Admission Fee'),
         operatingHoursText: t('Up to 4 Hours · Dedicated Window 11:00 AM – 5:30 PM (No Admission Fee)'),
       };
     }
 
     return {
-      rateBannerText: t(`Court 2 Monthly Batch: ₹${batchRate}/mo (Govt 5:30 PM ₹600/mo) · Incl. 18% GST`),
+      rateBannerText: badmintonRateSummaryText || activeVenue.rateBannerText,
       policyBadge: t('90-Min Batches · 8–10 Members'),
       operatingHoursText: t('90-Min Batches (8–10 members) · Morning 5:00–11:00 AM & Evening 5:30–10:00 PM'),
     };
@@ -262,7 +270,7 @@ export function VenueSelectorCards({
         {/* Left: Rate & Operating Hours */}
         <div className="flex flex-col gap-1.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#165DF5]/10 text-[#0F50DC] text-[12px] font-semibold tracking-[-0.005em] tabular-nums">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-2xl bg-[#165DF5]/10 text-[#0F50DC] text-[12px] font-semibold tracking-[-0.005em] tabular-nums">
               {displayedRateBannerText}
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200/70 text-[#475569] text-[11.5px] font-medium">
@@ -316,7 +324,7 @@ export function VenueSelectorCards({
                   aria-checked={isChecked}
                   disabled={isUnavailable}
                   onClick={() => onSelectParadeActivityMode(opt.id)}
-                  className={`px-3 py-1.5 rounded-[10px] flex items-center justify-center sm:justify-start gap-2 text-left transition-all duration-200 ${
+                  className={`min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-[10px] flex items-center justify-center sm:justify-start gap-2 text-left transition-all duration-200 ${
                     isChecked
                       ? 'bg-[#165DF5] text-white shadow-[0_4px_12px_rgba(22,93,245,0.28)]'
                       : 'text-[#475569] hover:text-[#0F172A] hover:bg-white/70'
@@ -376,7 +384,7 @@ export function VenueSelectorCards({
                   aria-checked={isChecked}
                   disabled={isUnavailable}
                   onClick={() => onSelectBadmintonActivityMode(opt.id)}
-                  className={`px-3 py-1.5 rounded-[10px] flex items-center justify-center sm:justify-start gap-2 text-left transition-all duration-200 ${
+                  className={`min-h-[44px] px-2 sm:px-3 py-1.5 rounded-[10px] flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 text-left transition-all duration-200 min-w-0 ${
                     isChecked
                       ? 'bg-[#165DF5] text-white shadow-[0_4px_12px_rgba(22,93,245,0.28)]'
                       : 'text-[#475569] hover:text-[#0F172A] hover:bg-white/70'
@@ -387,10 +395,10 @@ export function VenueSelectorCards({
                   ) : (
                     <Trophy className="w-4 h-4 shrink-0" />
                   )}
-                  <span className="flex flex-col leading-tight">
-                    <span className="text-[12px] font-bold whitespace-nowrap">{opt.title}</span>
+                  <span className="flex flex-col leading-tight min-w-0">
+                    <span className="text-[11.5px] sm:text-[12px] font-bold leading-tight sm:whitespace-nowrap">{opt.title}</span>
                     <span
-                      className={`text-[10px] font-medium whitespace-nowrap ${
+                      className={`text-[10px] font-medium leading-tight sm:whitespace-nowrap ${
                         isChecked ? 'text-blue-100' : 'text-[#64748B]'
                       }`}
                     >
@@ -455,7 +463,7 @@ export function VenueSelectorCards({
                     type="radio"
                     value={court.id}
                   />
-                  <span className="min-h-[42px] sm:min-h-0 sm:h-9 px-2 sm:px-3.5 py-1.5 sm:py-0 rounded-[10px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 text-[12px] sm:text-[13px] font-semibold text-[#475569] hover:text-[#0F172A] peer-checked:bg-[#165DF5] peer-checked:text-white peer-checked:shadow-[0_4px_12px_rgba(22,93,245,0.28)] transition-all duration-200 sm:whitespace-nowrap tabular-nums text-center">
+                  <span className="min-h-[44px] sm:h-10 px-2 sm:px-3.5 py-1.5 sm:py-0 rounded-[10px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 text-[12px] sm:text-[13px] font-semibold text-[#475569] hover:text-[#0F172A] peer-checked:bg-[#165DF5] peer-checked:text-white peer-checked:shadow-[0_4px_12px_rgba(22,93,245,0.28)] transition-all duration-200 sm:whitespace-nowrap tabular-nums text-center">
                     <MaterialIcon name={court.icon} className="hidden sm:inline-block text-[16px]" />
                     <span className="sm:hidden leading-tight">{mobileShortLabel}</span>
                     {mobileRateLabel && (
@@ -479,14 +487,19 @@ export function VenueSelectorCards({
             <div className="flex items-center gap-2 text-[#1E293B] text-[12.5px] font-medium min-w-0">
               <Info className="w-4 h-4 text-[#165DF5] shrink-0" />
               <span className="leading-snug">
-                {t('Court 1 reserved free for Police Staff · Court 2 for Public/Govt · Incl. 18% GST')}
+                {t(
+                  `Court 1 reserved free for Police Staff · Court 2 for Public/Govt · ${formatGstBadgeLabel(
+                    activeVenue.gstRate ?? activeVenue.courtOptions[0]?.gstRate ?? 18,
+                    activeVenue.gstMode,
+                  )}`,
+                )}
               </span>
             </div>
             <button
               type="button"
               aria-expanded={rulesExpanded}
               onClick={() => setRulesExpanded((prev) => !prev)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-[#EFF5FF] border border-slate-200/90 hover:border-[#165DF5]/40 text-[#0F50DC] text-[11.5px] font-semibold transition shrink-0"
+              className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-full bg-white hover:bg-[#EFF5FF] border border-slate-200/90 hover:border-[#165DF5]/40 text-[#0F50DC] text-[11.5px] font-semibold transition shrink-0"
             >
               <span>{t('Court Rules')}</span>
               <ChevronDown

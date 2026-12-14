@@ -6,6 +6,7 @@ import type {
   BackendCourtPartition,
   BackendGstMode,
   BackendPaymentMode,
+  BackendPaymentStatus,
   BackendRefundStatus,
   BackendSlotBookingStatus,
   BackendUserRole,
@@ -45,15 +46,18 @@ export interface BookingVenue {
   slotDurationMins: number;
   isPartitionable: boolean;
   gstMode: BackendGstMode;
+  gstRate?: number;
   bookingLockMode: BackendBookingLockMode;
   slotCapacity: number;
   courtOptions: BookingCourtOption[];
   athleticMeetPublicRate?: number;
   athleticMeetGovtRate?: number;
+  athleticMeetGstRate?: number;
   admissionFeePublicRate?: number;
   admissionFeeGovtRate?: number;
   tournamentPublicRate?: number;
   tournamentGovtRate?: number;
+  tournamentGstRate?: number;
 }
 
 export interface BookingDateOption {
@@ -141,10 +145,15 @@ export interface BookingPortalMeta {
 }
 
 export interface BookingReceiptData {
+  ownerUserId?: string;
   bookingId?: string;
   bookingReference: string;
   receiptNo?: string | null;
   status: BackendSlotBookingStatus;
+  paymentStatus?: BackendPaymentStatus | null;
+  hasSettledPayment?: boolean;
+  isHoldExpired?: boolean;
+  holdExpiresAt?: string | null;
   venueName: string;
   facilityCode?: string;
   courtPartition: BackendCourtPartition;

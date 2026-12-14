@@ -66,6 +66,8 @@ export interface MapProps {
   dragRotate?: boolean;
   doubleClickZoom?: boolean;
   touchZoomRotate?: boolean;
+  cooperativeGestures?: boolean;
+  touchPitch?: boolean;
   attributionControl?: false | AttributionControlOptions;
   className?: string;
   children?: ReactNode;
@@ -85,6 +87,8 @@ export function Map({
   dragRotate = false,
   doubleClickZoom = true,
   touchZoomRotate = true,
+  cooperativeGestures = false,
+  touchPitch = true,
   attributionControl = { compact: true },
   className,
   children,
@@ -120,6 +124,8 @@ export function Map({
         dragRotate,
         doubleClickZoom,
         touchZoomRotate,
+        cooperativeGestures,
+        touchPitch,
         pitchWithRotate: false,
         attributionControl: initialAttributionRef.current,
       });
@@ -150,7 +156,7 @@ export function Map({
       setMapInstance(null);
       setIsLoaded(false);
     };
-  }, [scrollZoom, dragPan, dragRotate, doubleClickZoom, touchZoomRotate]);
+  }, [scrollZoom, dragPan, dragRotate, doubleClickZoom, touchZoomRotate, cooperativeGestures, touchPitch]);
 
   const lng = center[0];
   const lat = center[1];

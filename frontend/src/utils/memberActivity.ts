@@ -156,7 +156,10 @@ export function parseTimeToMinutes(timeStr?: string | null): number {
   return h * 60 + m;
 }
 
-function resolveBookingEndMinutes(startTime?: string | null, endTime?: string | null): number {
+export function resolveBookingEndMinutes(
+  startTime?: string | null,
+  endTime?: string | null
+): number {
   const startMins = parseTimeToMinutes(startTime);
   const endMins = parseTimeToMinutes(endTime);
   if (endMins === 0 && startMins > 0) {
@@ -344,7 +347,7 @@ export function computeMemberActivityInsights(params: {
     const dateIso = (booking.booking_date_formatted || booking.booking_date || '').slice(0, 10);
     const startStr = booking.start_time_formatted || booking.start_time || '';
     const endStr = booking.end_time_formatted || booking.end_time || '';
-    const endMins = parseTimeToMinutes(endStr);
+    const endMins = resolveBookingEndMinutes(startStr, endStr);
     const isPast = Boolean(dateIso) && (dateIso < todayIso || (dateIso === todayIso && endMins <= nowMinutes));
 
     if (booking.status === 'PENDING_PAYMENT') {

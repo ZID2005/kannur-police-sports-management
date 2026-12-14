@@ -8,14 +8,14 @@ type PageToken = number | 'ellipsis-start' | 'ellipsis-end';
 
 const SIZE_CLASSES: Record<PaginationSize, string> = {
   sm: 'h-7 min-w-7 px-2 text-[12px] rounded-lg',
-  md: 'h-8 min-w-8 px-2.5 text-[12.5px] rounded-lg',
-  lg: 'h-9 min-w-9 px-3 text-[13.5px] rounded-xl',
+  md: 'h-10 sm:h-8 min-w-10 sm:min-w-8 px-2.5 text-[12.5px] rounded-lg',
+  lg: 'h-10 sm:h-9 min-w-10 sm:min-w-9 px-3 text-[13.5px] rounded-xl',
 };
 
 const NAV_SIZE_CLASSES: Record<PaginationSize, string> = {
   sm: 'h-7 px-2 sm:px-2.5 text-[12px] rounded-lg',
-  md: 'h-8 px-2.5 sm:px-3 text-[12.5px] rounded-lg',
-  lg: 'h-9 px-3 sm:px-3.5 text-[13.5px] rounded-xl',
+  md: 'h-10 sm:h-8 px-3 sm:px-3 text-[12.5px] rounded-lg',
+  lg: 'h-10 sm:h-9 px-3 sm:px-3.5 text-[13.5px] rounded-xl',
 };
 
 function getItemVariantClass(variant: PaginationVariant, isActive: boolean): string {
@@ -141,7 +141,8 @@ export function PaginationEllipsis({
   className = '',
   ...props
 }: PaginationEllipsisProps) {
-  const dimClass = size === 'sm' ? 'h-7 w-6' : size === 'lg' ? 'h-9 w-8' : 'h-8 w-7';
+  const dimClass =
+    size === 'sm' ? 'h-7 w-6' : size === 'lg' ? 'h-10 sm:h-9 w-8' : 'h-10 sm:h-8 w-7';
   return (
     <span
       aria-hidden="true"
@@ -247,6 +248,12 @@ export function PaginationControls({
           onClick={() => onPageChange(Math.max(1, safePage - 1))}
         />
 
+        {totalPages > 5 && (
+          <span className="sm:hidden inline-flex items-center justify-center h-10 px-3 rounded-lg bg-slate-50 border border-slate-200/85 text-[12.5px] font-semibold text-[#334155] tabular-nums">
+            Page {safePage} / {totalPages}
+          </span>
+        )}
+
         {tokens.map((token) =>
           typeof token === 'number' ? (
             <PaginationItem
@@ -256,11 +263,16 @@ export function PaginationControls({
               isActive={token === safePage}
               aria-label={`Page ${token}`}
               onClick={() => onPageChange(token)}
+              className={totalPages > 5 ? '!hidden sm:!inline-flex' : ''}
             >
               {token}
             </PaginationItem>
           ) : (
-            <PaginationEllipsis key={token} size={size} />
+            <PaginationEllipsis
+              key={token}
+              size={size}
+              className={totalPages > 5 ? '!hidden sm:!inline-flex' : ''}
+            />
           )
         )}
 

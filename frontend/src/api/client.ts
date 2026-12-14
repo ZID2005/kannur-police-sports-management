@@ -1501,9 +1501,18 @@ export function subscribeUnauthorizedSession(
 }
 
 function notifyUnauthorizedSession(error: ApiError, path: string): void {
-  if (error.status !== 401) return;
   const pathname = path.split('?')[0];
-  if (NON_SESSION_401_PATHS.has(pathname)) return;
+  const isAccountLockout403 =
+    error.status === 403 &&
+    (error.errorCode === 'ACCOUNT_BANNED' || error.errorCode === 'ACCOUNT_SUSPENDED');
+  if (error.status !== 401 && !isAccountLockout403) return;
+  if (error.status === 401 && NON_SESSION_401_PATHS.has(pathname)) return;
+  if (
+    isAccountLockout403 &&
+    (pathname === '/api/auth/login' || pathname === '/api/auth/register')
+  ) {
+    return;
+  }
   unauthorizedSessionListeners.forEach((listener) => {
     try {
       listener(error, path);
@@ -1746,7 +1755,11 @@ export const membershipsApi = {
       is_police_waiver?: boolean;
     } & MemberOnboardingFields
   ) =>
-    apiRequest<{ membership: ApiMembership }>('/api/memberships/apply', {
+    apiRequest<{
+      membership: ApiMembership;
+      requires_admin_verification?: boolean;
+      message?: string;
+    }>('/api/memberships/apply', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

@@ -21,6 +21,8 @@ export function KannurGroundMap() {
         zoom={14.5}
         scrollZoom={false}
         dragRotate={false}
+        cooperativeGestures
+        touchPitch={false}
         attributionControl={{ compact: true }}
         className="w-full h-full min-h-[270px] lg:min-h-[290px]"
       >
@@ -29,7 +31,7 @@ export function KannurGroundMap() {
             <button
               type="button"
               aria-label="Kannur City Police Sports Complex marker"
-              className="relative flex items-center justify-center w-8 h-8 cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1F6FFF]"
+              className="relative flex items-center justify-center w-11 h-11 cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1F6FFF]"
             >
               <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-7 w-7 rounded-full bg-[#1F6FFF]/40" />
               <span className="relative inline-flex h-4 w-4 rounded-full bg-[#165DF5] border-[2.5px] border-white shadow-[0_4px_12px_rgba(22,93,245,0.45)]" />
@@ -37,7 +39,7 @@ export function KannurGroundMap() {
           </MarkerContent>
 
           <MarkerPopup closeButton offset={10} maxWidth="252px">
-            <div className="pr-5">
+            <div className="pr-8">
               <div className="flex items-start gap-2">
                 <span className="w-5 h-5 rounded-md bg-[#1F6FFF]/10 text-[#165DF5] flex items-center justify-center shrink-0 mt-0.5">
                   <MapPin className="w-3 h-3" />
@@ -47,7 +49,7 @@ export function KannurGroundMap() {
                     Kannur City Police Sports Complex
                   </p>
                   <p className="text-[11.5px] text-slate-600 leading-snug mt-1">
-                    Police Parade Ground, Kannur, Kerala &bull; Open Daily 5 AM &ndash; 10 PM
+                    Police Parade Ground, Kannur, Kerala &bull; Open Daily 5:00 AM &ndash; 10:00 PM (Turf till 12:00 AM)
                   </p>
                 </div>
               </div>
@@ -56,7 +58,7 @@ export function KannurGroundMap() {
                 href={GOOGLE_MAPS_DIRECTIONS_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#165DF5] hover:bg-[#0F50DC] text-white text-[11.5px] font-semibold px-3 py-1.5 transition-colors shadow-sm"
+                className="mt-2.5 w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#165DF5] hover:bg-[#0F50DC] text-white text-[11.5px] font-semibold px-3 py-2 transition-colors shadow-sm"
               >
                 <span>Get Directions</span>
                 <ExternalLink className="w-3 h-3" />
@@ -68,3 +70,5 @@ export function KannurGroundMap() {
     </div>
   );
 }
+
+export default KannurGroundMap;

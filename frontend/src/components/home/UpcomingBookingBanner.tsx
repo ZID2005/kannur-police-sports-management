@@ -26,14 +26,14 @@ export function UpcomingBookingBanner({ booking }: UpcomingBookingBannerProps) {
           <span className="font-display text-[15.5px] sm:text-[16px] md:text-[17.5px] font-bold text-[#111418] leading-tight mt-0.5 truncate">
             {booking.facilityName}
           </span>
-          <span className="text-[12.5px] sm:text-[13px] md:text-[14px] text-[#4B5563] leading-tight mt-0.5 truncate">
+          <span className="text-[12.5px] sm:text-[13px] md:text-[14px] text-[#4B5563] leading-tight mt-0.5 sm:truncate">
             {booking.dateTimeText}
           </span>
         </div>
       </div>
       <Link
         to={booking.to}
-        className="h-10 px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] flex items-center justify-center transition shadow-[0_6px_18px_rgba(31,111,255,0.28)] whitespace-nowrap shrink-0 self-start sm:self-auto"
+        className="h-10 px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] flex items-center justify-center transition shadow-[0_6px_18px_rgba(31,111,255,0.28)] whitespace-nowrap shrink-0 w-full sm:w-auto"
       >
         {booking.ctaLabel}
       </Link>

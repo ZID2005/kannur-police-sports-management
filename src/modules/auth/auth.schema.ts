@@ -121,7 +121,14 @@ export const registerSchema = z
       z.string().max(16, 'PEN Number must be a 6-digit number.').optional().nullable()
     ),
     govtDepartment: optionalTrimmedString(200),
-    profile_photo_url: z.string().trim().url('Invalid profile photo URL').optional().nullable(),
+    profile_photo_url: z
+      .string()
+      .trim()
+      .max(500, 'Profile photo URL cannot exceed 500 characters')
+      .url('Invalid profile photo URL')
+      .refine((v) => /^https?:\/\//i.test(v), 'Must be an HTTP or HTTPS URL.')
+      .optional()
+      .nullable(),
     ...memberOnboardingFieldsSchema,
   })
   .strict()
@@ -203,21 +210,27 @@ export const loginSchema = z
       .string()
       .trim()
       .min(1, 'Email or username is required')
+      .max(150, 'Email or username cannot exceed 150 characters')
       .transform((val) => val.toLowerCase())
       .optional(),
     username: z
       .string()
       .trim()
       .min(1, 'Email or username is required')
+      .max(150, 'Email or username cannot exceed 150 characters')
       .transform((val) => val.toLowerCase())
       .optional(),
     email: z
       .string()
       .trim()
       .min(1, 'Email or username is required')
+      .max(150, 'Email or username cannot exceed 150 characters')
       .transform((val) => val.toLowerCase())
       .optional(),
-    password: z.string().min(1, 'Password is required'),
+    password: z
+      .string()
+      .min(1, 'Password is required')
+      .max(128, 'Password cannot exceed 128 characters'),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -240,7 +253,10 @@ export const loginSchema = z
 
 export const changePasswordSchema = z
   .object({
-    current_password: z.string().min(1, 'Current password is required'),
+    current_password: z
+      .string()
+      .min(1, 'Current password is required')
+      .max(128, 'Password cannot exceed 128 characters'),
     new_password: strongPasswordSchema,
   })
   .strict();

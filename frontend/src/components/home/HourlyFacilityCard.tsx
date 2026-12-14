@@ -76,22 +76,13 @@ export function HourlyFacilityCard({
           )}
         </div>
 
-        <div className="w-8 h-8 md:w-10 md:h-10 rounded-full glass-circle flex items-center justify-center text-[#4B5563] group-hover:text-[#1F6FFF] transition-colors">
+        <div className="w-8 h-8 md:w-10 md:h-10 rounded-full glass-circle flex items-center justify-center text-[#4B5563] group-hover:text-[#1F6FFF] transition-colors shrink-0">
           <ArrowUpRightIcon className="w-3.5 h-3.5 md:w-[18px] md:h-[18px] arrow-glide" />
         </div>
       </div>
 
       {/* Bottom Frosted Glass Strip with Busy-Time Bars */}
-      <div
-        className="relative z-10 rounded-[18px] md:rounded-[22px] px-3 py-2.5 md:px-4 md:py-3.5 flex items-center justify-between gap-2"
-        style={{
-          background: 'rgba(248, 251, 255, 0.86)',
-          backdropFilter: 'blur(32px) saturate(150%)',
-          WebkitBackdropFilter: 'blur(32px) saturate(150%)',
-          border: '1px solid rgba(255, 255, 255, 0.92)',
-          boxShadow: '0 10px 28px -10px rgba(15, 23, 42, 0.16)',
-        }}
-      >
+      <div className="relative z-10 rounded-[18px] md:rounded-[22px] px-3 py-2.5 md:px-4 md:py-3.5 flex items-center justify-between gap-2 bg-[#F8FBFF]/[0.88] backdrop-blur-md md:backdrop-blur-2xl border border-white/95 shadow-[0_10px_28px_-10px_rgba(15,23,42,0.16)]">
         <div className="min-w-0">
           <h3 className="font-display text-[15.5px] md:text-[18.5px] font-bold text-[#111418] tracking-[-0.02em] leading-tight truncate">
             {facility.title}
@@ -108,7 +99,7 @@ export function HourlyFacilityCard({
         {/* Desktop Busy-Time Bars */}
         {!isMaintenance && !isClosed && (
           <>
-            <div className="hidden md:flex flex-col items-end shrink-0" aria-hidden="true">
+            <div className="hidden xl:flex flex-col items-end shrink-0" aria-hidden="true">
               <div className="flex items-end gap-[3.5px] h-6">
                 {facility.desktopBusyBars.map((bar, index) => (
                   <span
@@ -123,7 +114,7 @@ export function HourlyFacilityCard({
               </span>
             </div>
 
-            <div className="flex md:hidden items-end gap-0.5 h-5 shrink-0" aria-hidden="true">
+            <div className="flex xl:hidden items-end gap-0.5 h-5 shrink-0" aria-hidden="true">
               {facility.mobileBusyBars.map((bar, index) => (
                 <span
                   key={index}

@@ -1,9 +1,23 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, MapPin } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
-import { KannurGroundMap } from '@/components/layout/KannurGroundMap';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
+
+const LazyKannurGroundMap = lazy(() => import('@/components/layout/KannurGroundMap'));
+
+function MapChunkPlaceholder({ label }: { label: string }) {
+  return (
+    <div
+      aria-label={label}
+      className="w-full h-full min-h-[270px] lg:min-h-[290px] rounded-2xl bg-gradient-to-br from-slate-100/80 via-blue-50/45 to-slate-100/60 border border-slate-200/50 flex flex-col items-center justify-center gap-2 text-slate-400"
+    >
+      <MapPin className="w-5 h-5 text-[#165DF5]/60" />
+      <span className="text-[12px] font-medium text-slate-500">{label}</span>
+    </div>
+  );
+}
 
 /**
  * Full-bleed edge-to-edge portal footer blending smoothly into the page
@@ -13,6 +27,28 @@ import { useLanguage } from '@/context/LanguageContext';
 export function PortalFooter() {
   const { user } = useAuth();
   const { t } = useLanguage();
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const [shouldMountMap, setShouldMountMap] = useState(false);
+
+  useEffect(() => {
+    if (shouldMountMap) return undefined;
+    const target = mapContainerRef.current;
+    if (!target || typeof IntersectionObserver === 'undefined') {
+      setShouldMountMap(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldMountMap(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [shouldMountMap]);
 
   const portalLinks = [
     { label: t('Home'), to: '/' },
@@ -45,12 +81,12 @@ export function PortalFooter() {
             </div>
 
             <div className="flex flex-col gap-2.5 text-[13px] text-slate-600 pt-3 border-t border-slate-200/60">
-              <div className="inline-flex items-center gap-2 font-medium text-slate-700">
-                <Clock className="w-4 h-4 text-[#165DF5] shrink-0" />
-                <span>{t('Open Daily • 5:00 AM – 10:00 PM')}</span>
+              <div className="inline-flex items-start gap-2 font-medium text-slate-700">
+                <Clock className="w-4 h-4 text-[#165DF5] shrink-0 mt-0.5" />
+                <span>{t('Open Daily • 5:00 AM – 10:00 PM · Turf till 12:00 AM')}</span>
               </div>
-              <div className="inline-flex items-center gap-2 text-slate-600">
-                <MapPin className="w-4 h-4 text-[#165DF5] shrink-0" />
+              <div className="inline-flex items-start gap-2 text-slate-600">
+                <MapPin className="w-4 h-4 text-[#165DF5] shrink-0 mt-0.5" />
                 <span>{t('Police Parade Ground, Kannur, Kerala')}</span>
               </div>
             </div>
@@ -97,9 +133,15 @@ export function PortalFooter() {
             </div>
           </div>
 
-          {/* Right: Alpha-Feathered Interactive Ground Map */}
-          <div className="lg:col-span-4 min-h-[270px] lg:min-h-[290px] relative">
-            <KannurGroundMap />
+          {/* Right: Alpha-Feathered Interactive Ground Map (lazy-loaded near viewport) */}
+          <div ref={mapContainerRef} className="lg:col-span-4 min-h-[270px] lg:min-h-[290px] relative">
+            {shouldMountMap ? (
+              <Suspense fallback={<MapChunkPlaceholder label={t('Loading interactive ground map...')} />}>
+                <LazyKannurGroundMap />
+              </Suspense>
+            ) : (
+              <MapChunkPlaceholder label={t('Police Parade Ground, Kannur')} />
+            )}
           </div>
         </div>
 
@@ -108,18 +150,18 @@ export function PortalFooter() {
           <p className="text-center md:text-left">
             &copy; 2026 Kannur City Police Sports Complex. All rights reserved.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3.5">
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 sm:gap-3.5">
             <Link
               to="/privacy-policy"
               className="hover:text-[#165DF5] transition-colors"
             >
               {t('Privacy Policy')}
             </Link>
-            <span className="h-3.5 w-px bg-slate-300" aria-hidden="true" />
+            <span className="hidden sm:inline-block h-3.5 w-px bg-slate-300" aria-hidden="true" />
             <Link to="/terms" className="hover:text-[#165DF5] transition-colors">
               {t('Terms & Conditions')}
             </Link>
-            <span className="h-3.5 w-px bg-slate-300" aria-hidden="true" />
+            <span className="hidden sm:inline-block h-3.5 w-px bg-slate-300" aria-hidden="true" />
             <Link
               to="/cancellation-policy"
               className="hover:text-[#165DF5] transition-colors"

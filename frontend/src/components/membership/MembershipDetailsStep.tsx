@@ -16,6 +16,8 @@ import type {
   MembershipOnboardingErrors,
   MembershipOnboardingFormData,
 } from '@/types/membership';
+import { getTodayIstIso } from '@/utils/istDate';
+import { getUserRoleDisplayLabel, isVerifiedGovtUser } from '@/utils/userAccess';
 
 interface MembershipDetailsStepProps {
   user: AuthUser | null;
@@ -38,7 +40,9 @@ export function MembershipDetailsStep({
   onContinue,
 }: MembershipDetailsStepProps) {
   const { t } = useLanguage();
-  const isGovt = user?.role === 'GOVT_PERSONNEL';
+  const isGovt = isVerifiedGovtUser(user);
+  const roleBadgeLabel =
+    isGovt ? t('Govt / Police Personnel') : t(getUserRoleDisplayLabel(user));
 
   return (
     <section className="lg:col-span-8 w-full flex flex-col gap-5 membership-step-enter">
@@ -84,9 +88,7 @@ export function MembershipDetailsStep({
               }`}
             >
               {isGovt ? <ShieldCheck className="w-3.5 h-3.5" /> : <Users className="w-3.5 h-3.5" />}
-              {isGovt
-                ? t('Govt / Police Personnel')
-                : t('General Public')}
+              {roleBadgeLabel}
             </span>
           </div>
         </div>
@@ -144,7 +146,7 @@ export function MembershipDetailsStep({
                     role="radio"
                     aria-checked={isSelected}
                     onClick={() => onUpdateField('gender', opt.value as BackendGender)}
-                    className={`flex-1 h-10 rounded-[10px] text-[13px] font-semibold transition-all ${
+                    className={`flex-1 min-h-[44px] h-auto py-2 px-1.5 rounded-[10px] text-[11.5px] sm:text-[13px] font-semibold leading-tight transition-all ${
                       isSelected
                         ? 'bg-[#165DF5] text-white shadow-[0_4px_12px_-3px_rgba(22,93,245,0.5)]'
                         : 'text-[#475569] hover:text-[#0F172A] hover:bg-white/70'
@@ -171,11 +173,11 @@ export function MembershipDetailsStep({
                 id="onboard-dob"
                 name="dateOfBirth"
                 type="date"
-                max={new Date().toISOString().slice(0, 10)}
+                max={getTodayIstIso()}
                 value={formData.dateOfBirth}
                 onChange={(e) => onUpdateField('dateOfBirth', e.target.value)}
                 aria-invalid={Boolean(errors.dateOfBirth)}
-                className={`membership-input pl-10 pr-3.5 ${
+                className={`membership-input min-w-0 max-w-full appearance-none [-webkit-appearance:none] pl-10 pr-3.5 ${
                   errors.dateOfBirth ? 'membership-input-error' : ''
                 }`}
               />
@@ -330,7 +332,7 @@ export function MembershipDetailsStep({
           </div>
 
           {/* Same-as-present Toggle */}
-          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
+          <label className="pt-2 border-t border-slate-100 min-h-[44px] flex items-center justify-between gap-3 cursor-pointer select-none">
             <span className="text-[13px] font-medium text-[#334155]">
               {t('Permanent address is the same as present address')}
             </span>
@@ -347,7 +349,7 @@ export function MembershipDetailsStep({
             >
               <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
             </button>
-          </div>
+          </label>
         </div>
       </div>
 
@@ -457,7 +459,7 @@ export function MembershipDetailsStep({
         </div>
 
         {/* Registered Sportsperson Switch */}
-        <div className="flex items-center justify-between gap-3 pt-1">
+        <label className="min-h-[44px] flex items-center justify-between gap-3 pt-1 cursor-pointer select-none">
           <span className="text-[13.5px] font-semibold text-[#1E293B]">
             {t('I am a registered sportsperson')}
           </span>
@@ -476,7 +478,7 @@ export function MembershipDetailsStep({
           >
             <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
           </button>
-        </div>
+        </label>
 
         {formData.isRegisteredSportsperson && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
@@ -528,10 +530,10 @@ export function MembershipDetailsStep({
       </div>
 
       {/* Action Footer */}
-      <div className="flex items-center justify-between gap-3 pt-1">
+      <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
         <Link
           to="/"
-          className="btn-glass !h-12 px-6 text-[14px] inline-flex items-center justify-center"
+          className="btn-glass min-h-[48px] !h-auto py-2.5 px-6 text-[14px] inline-flex items-center justify-center text-center"
         >
           {t('Cancel')}
         </Link>
@@ -540,12 +542,12 @@ export function MembershipDetailsStep({
           type="button"
           disabled={isTrackUnavailable}
           onClick={onContinue}
-          className={`btn-primary !h-12 px-7 text-[14.5px] inline-flex items-center justify-center gap-2 ${
+          className={`btn-primary min-h-[48px] !h-auto py-2.5 px-6 sm:px-7 text-[14.5px] inline-flex items-center justify-center gap-2 text-center ${
             isTrackUnavailable ? 'opacity-55 cursor-not-allowed' : ''
           }`}
         >
           <span>{t('Continue to Plan & Session')}</span>
-          <ArrowRight className="w-4 h-4" />
+          <ArrowRight className="w-4 h-4 shrink-0" />
         </button>
       </div>
     </section>

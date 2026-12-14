@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { UserRole } from '@prisma/client';
 import { authenticate, requireRole } from '../../middleware/auth.middleware';
-import { adminActionLimiter } from '../../middleware/rateLimit';
+import { adminActionLimiter, gateVerifyLimiter } from '../../middleware/rateLimit';
 import {
   validateBody,
   validateParams,
@@ -226,6 +226,7 @@ adminRouter.delete(
 // 4. User Account Moderation (ACTIVE | SUSPENDED | BANNED) & Admin Desk Password Reset
 adminRouter.patch(
   '/users/:id/status',
+  adminActionLimiter,
   validateParams(userIdParamSchema),
   validateBody(updateUserStatusSchema),
   AdminController.updateUserStatus
@@ -233,6 +234,7 @@ adminRouter.patch(
 
 adminRouter.post(
   '/users/:userId/reset-password',
+  adminActionLimiter,
   validateParams(resetUserPasswordParamSchema),
   validateBody(resetUserPasswordBodySchema),
   AdminController.resetUserPassword
@@ -260,6 +262,7 @@ adminRouter.get(
 
 adminRouter.post(
   '/payments/office-receipt',
+  adminActionLimiter,
   validateBody(officeReceiptSchema),
   PaymentsController.recordOfficeReceipt
 );
@@ -295,6 +298,7 @@ adminRouter.get(
 // 8. Privacy-Safe Gate Pass & Signed QR Code Verification (`STAFF_ADMIN` only)
 adminRouter.get(
   '/verify-pass',
+  gateVerifyLimiter,
   validateQuery(adminVerifyPassQuerySchema),
   AdminController.verifyGatePass
 );

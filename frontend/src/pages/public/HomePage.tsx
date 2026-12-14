@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   ArrowRight,
   Building2,
@@ -13,6 +13,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import {
+  ApiError,
   bookingsApi,
   facilitiesApi,
   membershipsApi,
@@ -26,16 +27,14 @@ import { GuestHomeHero } from '@/components/home/GuestHomeHero';
 import { HourlyFacilityCard } from '@/components/home/HourlyFacilityCard';
 import { TrackFacilityCard } from '@/components/home/TrackFacilityCard';
 import { UpcomingBookingBanner } from '@/components/home/UpcomingBookingBanner';
+import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import {
-  homeActiveMembership,
-  homeActiveMembershipPreset,
   homeActivitySummary,
   homeHourlyFacilities,
   homeTrackFacility,
-  homeUpcomingBooking,
-  homeUpcomingBookingPreset,
 } from '@/data/mockData';
 import type {
   HomeActiveMembership,
@@ -45,7 +44,13 @@ import type {
   HomeTrackFacility,
   HomeUpcomingBooking,
 } from '@/types/home';
-import { computeHomeMonthlyActivity } from '@/utils/memberActivity';
+import { formatIstDate } from '@/utils/istDate';
+import { computeHomeMonthlyActivity, getIstNowParts } from '@/utils/memberActivity';
+import {
+  getUserRoleDisplayLabel,
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '@/utils/userAccess';
 import '@/styles/home.css';
 
 interface HomePageProps {
@@ -62,11 +67,11 @@ const CORE_FACILITY_CODES = new Set([
 
 const hourlyGridClasses: Record<HomeHourlyFacilityId, string> = {
   'football-ground':
-    'col-span-1 h-[200px] md:h-auto md:col-span-1 md:col-start-2 md:row-start-1',
+    'col-span-1 h-[200px] sm:h-[215px] lg:h-auto lg:col-span-1 lg:col-start-2 lg:row-start-1',
   'police-turf':
-    'col-span-1 h-[200px] md:h-auto md:col-span-1 md:col-start-2 md:row-start-2',
+    'col-span-1 h-[200px] sm:h-[215px] lg:h-auto lg:col-span-1 lg:col-start-2 lg:row-start-2',
   'badminton-court':
-    'col-span-2 h-[180px] md:h-auto md:col-span-1 md:col-start-3 md:row-start-1',
+    'col-span-1 sm:col-span-2 h-[200px] sm:h-[215px] lg:h-auto lg:col-span-1 lg:col-start-3 lg:row-start-1',
 };
 
 const hourlyDelayById: Record<HomeHourlyFacilityId, number> = {
@@ -81,7 +86,7 @@ const howItWorksSteps = [
     icon: UserCheck,
     title: 'Create your active account',
     description:
-      'Sign up as General Public or Govt / Police in seconds — your account activates immediately with no approval wait.',
+      'Citizen accounts activate immediately with no wait; Govt / Police PEN concession eligibility activates after quick Admin verification.',
   },
   {
     step: '02',
@@ -100,15 +105,15 @@ const howItWorksSteps = [
 ] as const;
 
 function formatDisplayDate(dateStr?: string | null): string {
-  if (!dateStr) return 'Active';
-  const parsed = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return parsed.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    'Active',
+  );
 }
 
 function formatTime12h(hhmm: string): string {
@@ -120,7 +125,7 @@ function formatTime12h(hhmm: string): string {
 }
 
 function getDynamicGreeting(): string {
-  const hour = new Date().getHours();
+  const hour = Math.floor(getIstNowParts().nowMinutes / 60);
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
   return 'Good evening';
@@ -132,51 +137,93 @@ function getDynamicGreeting(): string {
  */
 export default function HomePage({ activeMembership, upcomingBooking }: HomePageProps = {}) {
   const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const stateParam = searchParams.get('state');
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { t } = useLanguage();
 
   const [facilities, setFacilities] = useState<ApiFacility[]>([]);
+  const [facilitiesError, setFacilitiesError] = useState<string | null>(null);
   const [myMemberships, setMyMemberships] = useState<ApiMembership[]>([]);
   const [myBookings, setMyBookings] = useState<ApiSlotBooking[]>([]);
   const [activityLoaded, setActivityLoaded] = useState<boolean>(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
   const [activityReferenceDate, setActivityReferenceDate] = useState<Date>(() => new Date());
 
+  const loadFacilities = useCallback(async () => {
+    try {
+      const res = await facilitiesApi.list();
+      setFacilities(res.facilities);
+      setFacilitiesError(null);
+    } catch (error) {
+      setFacilitiesError(
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to load live facility tariffs right now.',
+      );
+    }
+  }, []);
+
   useEffect(() => {
+    if (authLoading) return undefined;
     let active = true;
     facilitiesApi
       .list()
       .then((res) => {
-        if (active) setFacilities(res.facilities);
+        if (!active) return;
+        setFacilities(res.facilities);
+        setFacilitiesError(null);
       })
-      .catch(() => {
-        // Fallback to static descriptors if offline
+      .catch((error) => {
+        if (!active) return;
+        setFacilitiesError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load live facility tariffs right now.',
+        );
       });
     return () => {
       active = false;
     };
-  }, [user?.id, user?.role]);
+  }, [authLoading, user?.id, user?.role]);
+
+  const lastActivityRefreshMsRef = useRef<number>(0);
 
   const fetchAccountActivity = useCallback(async () => {
     if (!user?.id) {
       setMyMemberships([]);
       setMyBookings([]);
+      setActivityError(null);
       setActivityLoaded(false);
       return;
     }
+    lastActivityRefreshMsRef.current = Date.now();
 
     const [memResult, bookResult] = await Promise.allSettled([
       membershipsApi.getMy(),
       bookingsApi.getMy(),
     ]);
 
+    const errors: string[] = [];
     if (memResult.status === 'fulfilled') {
       setMyMemberships(memResult.value.memberships);
+    } else {
+      errors.push(
+        memResult.reason instanceof ApiError
+          ? memResult.reason.message
+          : 'Unable to load your membership status.',
+      );
     }
+
     if (bookResult.status === 'fulfilled') {
       setMyBookings(bookResult.value.bookings);
+    } else {
+      errors.push(
+        bookResult.reason instanceof ApiError
+          ? bookResult.reason.message
+          : 'Unable to load your bookings summary.',
+      );
     }
+
+    setActivityError(errors.length > 0 ? errors[0] : null);
     setActivityReferenceDate(new Date());
     setActivityLoaded(true);
   }, [user?.id]);
@@ -187,20 +234,36 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
     if (!user?.id) {
       setMyMemberships([]);
       setMyBookings([]);
+      setActivityError(null);
       setActivityLoaded(false);
       return undefined;
     }
 
     setActivityLoaded(false);
+    lastActivityRefreshMsRef.current = Date.now();
     Promise.allSettled([membershipsApi.getMy(), bookingsApi.getMy()]).then(
       ([memResult, bookResult]) => {
         if (!active) return;
+        const errors: string[] = [];
         if (memResult.status === 'fulfilled') {
           setMyMemberships(memResult.value.memberships);
+        } else {
+          errors.push(
+            memResult.reason instanceof ApiError
+              ? memResult.reason.message
+              : 'Unable to load your membership status.',
+          );
         }
         if (bookResult.status === 'fulfilled') {
           setMyBookings(bookResult.value.bookings);
+        } else {
+          errors.push(
+            bookResult.reason instanceof ApiError
+              ? bookResult.reason.message
+              : 'Unable to load your bookings summary.',
+          );
         }
+        setActivityError(errors.length > 0 ? errors[0] : null);
         setActivityReferenceDate(new Date());
         setActivityLoaded(true);
       }
@@ -215,21 +278,28 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
   useEffect(() => {
     if (!user?.id) return undefined;
 
-    const handleRefresh = () => {
+    const triggerThrottledRefresh = () => {
+      const now = Date.now();
+      if (now - lastActivityRefreshMsRef.current < 3000) return;
       void fetchAccountActivity();
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        triggerThrottledRefresh();
+      }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void fetchAccountActivity();
+        triggerThrottledRefresh();
       }
     };
 
-    window.addEventListener('focus', handleRefresh);
-    window.addEventListener('pageshow', handleRefresh);
+    window.addEventListener('focus', triggerThrottledRefresh);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
-      window.removeEventListener('focus', handleRefresh);
-      window.removeEventListener('pageshow', handleRefresh);
+      window.removeEventListener('focus', triggerThrottledRefresh);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [user?.id, fetchAccountActivity]);
@@ -238,15 +308,17 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
     const liveTrack = facilities.find((f) => f.code === 'SYNTHETIC_TRACK');
     const baseSub = t(homeTrackFacility.subtitle);
     if (!liveTrack) return { ...homeTrackFacility, subtitle: baseSub };
-    const tariff =
-      liveTrack.tariffs.find((tItem) => tItem.booking_type === 'MONTHLY_PASS') ??
-      liveTrack.tariffs[0];
+    const sixMonthTariff = liveTrack.tariffs.find((tItem) => tItem.booking_type === 'SIX_MONTH_PASS');
+    const monthlyTariff = liveTrack.tariffs.find((tItem) => tItem.booking_type === 'MONTHLY_PASS');
+    const tariff = sixMonthTariff ?? monthlyTariff ?? liveTrack.tariffs[0];
     return {
       ...homeTrackFacility,
       title: liveTrack.name || homeTrackFacility.title,
       operationalStatus: liveTrack.operational_status ?? 'ACTIVE',
       subtitle: tariff
-        ? `${t('Monthly membership')} • ₹${Number(tariff.base_price).toLocaleString('en-IN')}/${t('mo')}`
+        ? tariff.booking_type === 'SIX_MONTH_PASS'
+          ? `${t('6-month pass')} • ₹${Number(tariff.base_price).toLocaleString('en-IN')} / 6 mo`
+          : `${t('Monthly membership')} • ₹${Number(tariff.base_price).toLocaleString('en-IN')}/${t('mo')}`
         : baseSub,
     };
   }, [facilities, t]);
@@ -264,6 +336,21 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
     };
     return homeHourlyFacilities.map((item) => {
       const live = facilities.find((f) => f.code === codeById[item.id]);
+      if (item.id === 'badminton-court') {
+        const batchTariff =
+          live?.tariffs.find((tItem) => tItem.booking_type === 'MONTHLY_PASS') ??
+          live?.tariffs.find((tItem) => tItem.booking_type === 'FULL_COURT') ??
+          live?.tariffs[0];
+        return {
+          ...item,
+          to: routeById[item.id],
+          operationalStatus: live?.operational_status ?? 'ACTIVE',
+          subtitle:
+            live && batchTariff
+              ? `${t('90-min monthly batch')} • ₹${Number(batchTariff.base_price).toLocaleString('en-IN')}/mo`
+              : item.subtitle,
+        };
+      }
       const baseTariff =
         live?.tariffs.find((tItem) => tItem.booking_type === 'FULL_COURT') ?? live?.tariffs[0];
       return {
@@ -285,7 +372,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
   const liveMembershipBanner = useMemo<HomeActiveMembership | null>(() => {
     if (!user) return null;
     const activePass =
-      myMemberships.find((m) => m.status === 'ACTIVE') ??
+      myMemberships.find((m) => isTrackPassEffectivelyActive(m)) ??
       myMemberships.find((m) => m.status === 'APPROVED_UNPAID');
 
     if (!activePass) return null;
@@ -294,7 +381,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
       return {
         facilityName: 'Synthetic Track',
         membershipLabel: `Track membership • ${activePass.pass_code}`,
-        validUntilText: `Active until ${formatDisplayDate(activePass.end_date)}`,
+        validUntilText: `Active until ${formatDisplayDate(activePass.valid_until ?? activePass.end_date)}`,
         ctaLabel: 'View Receipt',
         to: '/membership/pass',
         imageUrl: homeTrackFacility.activeMembershipImageUrl,
@@ -353,20 +440,26 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
   const resolvedActiveMembership: HomeActiveMembership | null =
     activeMembership !== undefined
       ? activeMembership
-      : stateParam === 'active-membership'
-        ? homeActiveMembershipPreset
-        : user
-          ? liveMembershipBanner ?? homeActiveMembership
-          : null;
+      : user
+        ? liveMembershipBanner
+        : null;
 
   const resolvedUpcomingBooking: HomeUpcomingBooking | null =
     upcomingBooking !== undefined
       ? upcomingBooking
-      : stateParam === 'upcoming-booking'
-        ? homeUpcomingBookingPreset
-        : user
-          ? liveUpcomingBooking ?? homeUpcomingBooking
-          : null;
+      : user
+        ? liveUpcomingBooking
+        : null;
+
+  const isStaffAdmin = user?.role === 'STAFF_ADMIN';
+  const isVerifiedGovt = isVerifiedGovtUser(user);
+  const roleBadgeLabel = t(getUserRoleDisplayLabel(user));
+
+  const combinedLoadError = facilitiesError ?? activityError;
+  const handleRetryHomeLoad = () => {
+    void loadFacilities();
+    void fetchAccountActivity();
+  };
 
   const rawGreeting = getDynamicGreeting();
   const greetingText =
@@ -376,8 +469,31 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
         ? t('Good afternoon')
         : t('Good evening');
 
+  if (authLoading) {
+    return (
+      <div className="w-full max-w-[1200px] mx-auto px-4 md:px-6 pt-3 md:pt-5 pb-8 md:pb-10 relative z-10 flex-1 flex flex-col justify-center">
+        <PageLoader
+          kind="wave"
+          className="min-h-[55vh]"
+          caption={t('Loading Kannur City Police Sports Portal...')}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="w-full max-w-[1200px] mx-auto px-4 md:px-6 pt-3 md:pt-5 pb-8 md:pb-10 relative z-10 flex-1 flex flex-col justify-start">
+      {combinedLoadError && (
+        <PortalErrorState
+          variant="banner"
+          tone="error"
+          description={combinedLoadError}
+          onRetry={handleRetryHomeLoad}
+          retryLabel={t('Try Again')}
+          className="mb-4"
+        />
+      )}
+
       {/* Top Section: Guest Editorial Hero OR Signed-In Personal Greeting */}
       {user ? (
         <section className="pt-2 pb-5 md:pt-5 md:pb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -391,22 +507,22 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
               </p>
               <span
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                  user.role === 'GOVT_PERSONNEL'
-                    ? 'bg-blue-50 border-blue-200 text-[#0F50DC]'
-                    : 'bg-white/85 border-slate-200 text-[#334155]'
+                  isStaffAdmin
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    : isVerifiedGovt
+                      ? 'bg-blue-50 border-blue-200 text-[#0F50DC]'
+                      : 'bg-white/85 border-slate-200 text-[#334155]'
                 }`}
               >
                 <ShieldCheck className="w-3 h-3" />
-                {user.role === 'GOVT_PERSONNEL'
-                  ? t('Govt / Police')
-                  : t('General Public')}
+                {roleBadgeLabel}
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 {t('Active Account')}
               </span>
             </div>
-            <h1 className="font-display text-[34px] sm:text-[42px] md:text-[50px] font-extrabold text-[#111418] tracking-[-0.03em] leading-[1.06]">
+            <h1 className="font-display text-[34px] sm:text-[42px] md:text-[50px] font-extrabold text-[#111418] tracking-[-0.03em] leading-[1.12]">
               <span className="text-reveal-mask">
                 <span className="animate-text-reveal" style={{ animationDelay: '100ms' }}>
                   {user.full_name}
@@ -418,7 +534,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
           {/* Balanced right-side quick actions for authenticated users */}
           <div
             style={{ animationDelay: '160ms' }}
-            className="animate-fade-rise flex flex-wrap items-center gap-2.5"
+            className="animate-fade-rise flex flex-wrap items-center gap-2.5 sm:justify-end"
           >
             <Link
               to="/bookings"
@@ -480,7 +596,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
         )}
 
         {/* Responsive 3x2 Bento Grid (Core 4 Venues + Activity/Access Card) */}
-        <div className="grid grid-cols-2 gap-3.5 md:grid-cols-3 md:grid-rows-2 md:gap-5 md:h-[560px] items-stretch">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 lg:grid-rows-2 lg:gap-5 lg:min-h-[560px] items-stretch">
           <TrackFacilityCard
             facility={trackFacilityCardData}
             activeMembership={resolvedActiveMembership}
@@ -613,7 +729,7 @@ export default function HomePage({ activeMembership, upcomingBooking }: HomePage
                 </h2>
               </div>
               <span className="text-[13px] font-medium text-[#6B7280]">
-                {t('Instant activation • Transparent Public & Govt/Police tariffs')}
+                {t('Instant citizen activation • Verified Govt/Police PEN concessions')}
               </span>
             </div>
 

@@ -17,6 +17,7 @@ import {
 import type { ApiMembership } from '@/api/client';
 import { useLanguage } from '@/context/LanguageContext';
 import type { BookingDateOption } from '@/types/bookings';
+import { formatIstDate, getTodayIstIso } from '@/utils/istDate';
 
 function formatTime12hPanel(hhmm: string): string {
   const [hStr, mStr] = hhmm.split(':');
@@ -28,15 +29,15 @@ function formatTime12hPanel(hhmm: string): string {
 }
 
 function formatExpiryDate(isoDate?: string | null): string {
-  if (!isoDate) return 'Active';
-  const dt = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
-  return dt.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    isoDate,
+    {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    'Active',
+  );
 }
 
 function toMins(hhmm: string): number {
@@ -168,6 +169,16 @@ export function WalkingTrackPanel({
   const selectedWindowDisabled =
     trackSessionChoice === 'MORNING' ? morningDisabled : eveningDisabled;
   const bothWindowsEnded = morningDisabled && eveningDisabled;
+  const isSelectedDateTodayIst = selectedDate.id === getTodayIstIso();
+  const checkInCtaLabel = isSelectedDateTodayIst
+    ? t("Log Today's Visit")
+    : t(
+        `Schedule Visit for ${formatIstDate(
+          selectedDate.id,
+          { day: 'numeric', month: 'short' },
+          selectedDate.fullDateLabel,
+        )}`,
+      );
 
   return (
     <div className="flex flex-col gap-4">
@@ -234,7 +245,7 @@ export function WalkingTrackPanel({
             <span>{t('Official Shared Track Windows')}</span>
           </div>
           <div className="flex flex-col gap-1.5 text-[12.5px] text-[#334155]">
-            <div className="flex items-center justify-between gap-2 bg-white border border-slate-200/75 rounded-xl px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200/75 rounded-xl px-3 py-2">
               <div className="flex flex-col">
                 <span className="font-semibold">Morning Session</span>
                 <span className="font-mono text-[11.5px] font-bold text-[#165DF5]">
@@ -242,12 +253,12 @@ export function WalkingTrackPanel({
                 </span>
               </div>
               <span
-                className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold whitespace-nowrap ${morningBadge.classes}`}
+                className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold whitespace-nowrap shrink-0 ${morningBadge.classes}`}
               >
                 {morningBadge.label}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2 bg-white border border-slate-200/75 rounded-xl px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200/75 rounded-xl px-3 py-2">
               <div className="flex flex-col">
                 <span className="font-semibold">Evening Session</span>
                 <span className="font-mono text-[11.5px] font-bold text-[#165DF5]">
@@ -255,7 +266,7 @@ export function WalkingTrackPanel({
                 </span>
               </div>
               <span
-                className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold whitespace-nowrap ${eveningBadge.classes}`}
+                className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold whitespace-nowrap shrink-0 ${eveningBadge.classes}`}
               >
                 {eveningBadge.label}
               </span>
@@ -309,7 +320,8 @@ export function WalkingTrackPanel({
                 <p className="font-mono text-[14.5px] font-bold text-[#0F172A]">
                   {activeTrackPass.pass_code}{' '}
                   <span className="font-sans text-[12px] font-medium text-[#64748B]">
-                    · Valid until {formatExpiryDate(activeTrackPass.end_date)}
+                    · Valid until{' '}
+                    {formatExpiryDate(activeTrackPass.valid_until ?? activeTrackPass.end_date)}
                   </span>
                 </p>
               </div>
@@ -377,7 +389,7 @@ export function WalkingTrackPanel({
                   ? 'This session window has ended or is closed'
                   : 'Optional: saves your track visit to My Bookings'
               }
-              className="btn-primary !h-10 px-4 text-[13px] inline-flex items-center justify-center gap-2 disabled:opacity-55 disabled:cursor-not-allowed shrink-0"
+              className="btn-primary !h-11 min-h-[44px] px-4 text-[13px] inline-flex items-center justify-center gap-2 disabled:opacity-55 disabled:cursor-not-allowed shrink-0"
             >
               {checkingIn ? (
                 <>
@@ -392,7 +404,7 @@ export function WalkingTrackPanel({
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>{t("Log Today's Visit")}</span>
+                  <span>{checkInCtaLabel}</span>
                 </>
               )}
             </button>
@@ -448,7 +460,7 @@ export function WalkingTrackPanel({
             </div>
             <Link
               to="/membership"
-              className="btn-primary !h-10 px-4 text-[13px] inline-flex items-center gap-1.5"
+              className="btn-primary !h-11 min-h-[44px] px-4 text-[13px] inline-flex items-center gap-1.5"
             >
               <span>{t('Enroll in 6-Month Pass')}</span>
               <ArrowRight className="w-4 h-4" />
@@ -578,21 +590,21 @@ export function WalkingTrackSidebarCard({
         </div>
 
         <div className="rounded-[16px] bg-slate-50/90 border border-slate-200/75 p-4 flex flex-col gap-2.5 text-[13px]">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
             <span className="text-[#64748B]">Selected Date</span>
-            <span className="font-semibold text-[#0F172A]">{selectedDate.fullDateLabel}</span>
+            <span className="font-semibold text-[#0F172A] text-right">{selectedDate.fullDateLabel}</span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
             <span className="text-[#64748B]">Morning (5:30 AM – 9:00 AM)</span>
-            <span className={`font-bold ${morningBadge.textClass}`}>{morningBadge.label}</span>
+            <span className={`font-bold text-right ${morningBadge.textClass}`}>{morningBadge.label}</span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
             <span className="text-[#64748B]">Evening (6:00 PM – 9:00 PM)</span>
-            <span className={`font-bold ${eveningBadge.textClass}`}>{eveningBadge.label}</span>
+            <span className={`font-bold text-right ${eveningBadge.textClass}`}>{eveningBadge.label}</span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
             <span className="text-[#64748B]">Athletic Meet Notice</span>
-            <span className={`font-semibold ${athleticMeetScheduled ? 'text-amber-700' : 'text-[#475569]'}`}>
+            <span className={`font-semibold text-right ${athleticMeetScheduled ? 'text-amber-700' : 'text-[#475569]'}`}>
               {athleticMeetScheduled ? 'Scheduled (9:00 AM – 6:00 PM)' : 'None'}
             </span>
           </div>
@@ -603,13 +615,13 @@ export function WalkingTrackSidebarCard({
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <span className="leading-relaxed">
               <strong className="font-bold">Active Pass: {activeTrackPass.pass_code}</strong> · Valid until{' '}
-              {formatExpiryDate(activeTrackPass.end_date)}. You&apos;re all set for today&apos;s sessions.
+              {formatExpiryDate(activeTrackPass.valid_until ?? activeTrackPass.end_date)}. You&apos;re all set for today&apos;s sessions.
             </span>
           </div>
         ) : (
           <Link
             to="/membership"
-            className="btn-primary w-full inline-flex items-center justify-center gap-2"
+            className="btn-primary !h-auto min-h-[48px] px-4 py-2.5 w-full inline-flex items-center justify-center gap-2"
           >
             <Award className="w-4 h-4" />
             <span>Enroll in 6-Month Track Pass</span>
@@ -629,6 +641,7 @@ interface AthleticMeetPanelProps {
   isGovt: boolean;
   publicRent: number;
   govtRent: number;
+  gstRatePercent?: number;
   isWindowOpen: boolean;
   conflictDetails: string[];
   onSelectTomorrow?: () => void;
@@ -642,6 +655,7 @@ export function AthleticMeetPanel({
   isGovt,
   publicRent,
   govtRent,
+  gstRatePercent = 18,
   isWindowOpen,
   conflictDetails,
   onSelectTomorrow,
@@ -664,7 +678,7 @@ export function AthleticMeetPanel({
             </span>
           </div>
           <p className="text-[12.5px] text-[#475569] mt-1 leading-relaxed">
-            Full-day booking of the Parade Ground &amp; Synthetic Track from 9:00 AM to 6:00 PM. 18% GST applies strictly to rent — the refundable security deposit is tax-free.
+            Full-day booking of the Parade Ground &amp; Synthetic Track from 9:00 AM to 6:00 PM. {gstRatePercent}% GST applies strictly to rent — the refundable security deposit is tax-free.
           </p>
         </div>
       </div>
@@ -727,7 +741,7 @@ export function AthleticMeetPanel({
           <button
             type="button"
             onClick={onSelectTomorrow}
-            className="btn-primary !h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 self-start"
+            className="btn-primary !h-10 sm:!h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 self-start"
           >
             <span>Jump to Tomorrow</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -744,19 +758,19 @@ export function AthleticMeetPanel({
               : 'bg-slate-50 border-slate-200/80'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-[0.05em] text-[#475569]">
               Public (Unaided Schools / NGOs)
             </span>
             {!isGovt && (
-              <span className="px-2 py-0.5 rounded-full bg-[#165DF5] text-white text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-[#165DF5] text-white text-[10px] font-bold shrink-0 whitespace-nowrap">
                 Your Tier
               </span>
             )}
           </div>
           <p className="font-display text-[22px] font-extrabold text-[#0F172A] mt-1 tabular-nums">
             ₹{publicRent.toLocaleString('en-IN')}{' '}
-            <span className="text-[12px] font-semibold text-[#64748B]">/ day (+18% GST)</span>
+            <span className="text-[12px] font-semibold text-[#64748B]">/ day (+{gstRatePercent}% GST)</span>
           </p>
           <p className="text-[12px] text-amber-800 font-semibold mt-1">
             + ₹5,000 Refundable Security Deposit (Tax-Free)
@@ -770,19 +784,19 @@ export function AthleticMeetPanel({
               : 'bg-slate-50 border-slate-200/80'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-[0.05em] text-[#0F50DC]">
               Govt Depts, Govt &amp; Aided Schools, Co-op
             </span>
             {isGovt && (
-              <span className="px-2 py-0.5 rounded-full bg-[#165DF5] text-white text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-[#165DF5] text-white text-[10px] font-bold shrink-0 whitespace-nowrap">
                 Your Tier
               </span>
             )}
           </div>
           <p className="font-display text-[22px] font-extrabold text-[#165DF5] mt-1 tabular-nums">
             ₹{govtRent.toLocaleString('en-IN')}{' '}
-            <span className="text-[12px] font-semibold text-[#475569]">/ day (+18% GST)</span>
+            <span className="text-[12px] font-semibold text-[#475569]">/ day (+{gstRatePercent}% GST)</span>
           </p>
           <p className="text-[12px] text-amber-800 font-semibold mt-1">
             + ₹2,500 Refundable Security Deposit (Tax-Free)
@@ -803,6 +817,7 @@ interface BadmintonTournamentPanelProps {
   isGovt: boolean;
   publicRate: number;
   govtRate: number;
+  gstRatePercent?: number;
   startTime: string;
   durationHours: number;
   onSelectStartTime: (hhmm: string) => void;
@@ -837,6 +852,7 @@ export function BadmintonTournamentPanel({
   isGovt,
   publicRate,
   govtRate,
+  gstRatePercent = 18,
   startTime,
   durationHours,
   onSelectStartTime,
@@ -869,7 +885,7 @@ export function BadmintonTournamentPanel({
               Tournament Hire (Up to 4 Hours)
             </h3>
             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-bold">
-              Incl. 18% GST · No Admission Fee
+              Incl. {gstRatePercent}% GST · No Admission Fee
             </span>
           </div>
           <p className="text-[12.5px] text-[#475569] mt-1 leading-relaxed">
@@ -898,7 +914,7 @@ export function BadmintonTournamentPanel({
             <button
               type="button"
               onClick={onSelectTomorrow}
-              className="btn-primary !h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 self-start"
+              className="btn-primary !h-10 sm:!h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0 self-start"
             >
               <span>Jump to Tomorrow</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -923,7 +939,7 @@ export function BadmintonTournamentPanel({
                   type="button"
                   disabled={disabled}
                   onClick={() => onSelectDurationHours(hrs)}
-                  className={`h-8 px-3 rounded-full text-[12px] font-semibold transition tabular-nums ${
+                  className={`h-10 sm:h-8 px-3.5 sm:px-3 rounded-full text-[12px] font-semibold transition tabular-nums ${
                     active
                       ? 'bg-[#165DF5] text-white shadow-sm'
                       : disabled
@@ -970,7 +986,7 @@ export function BadmintonTournamentPanel({
                         : undefined
                   }
                   onClick={() => onSelectStartTime(opt)}
-                  className={`py-2 px-2 rounded-xl text-[12px] font-semibold tabular-nums border transition ${
+                  className={`min-h-[40px] py-2 px-2 rounded-xl text-[12px] font-semibold tabular-nums border transition ${
                     active
                       ? 'bg-[#165DF5] border-[#0F49C7] text-white shadow-sm'
                       : !fits
@@ -987,7 +1003,7 @@ export function BadmintonTournamentPanel({
 
         {!allWindowsPast && (
           <div
-            className={`rounded-xl px-3.5 py-2.5 text-[12.5px] flex items-center justify-between gap-2 border ${
+            className={`rounded-xl px-3.5 py-2.5 text-[12.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
               isSelectionPast
                 ? 'bg-slate-100 border-slate-200 text-[#475569]'
                 : isSelectionConflicting
@@ -1002,7 +1018,7 @@ export function BadmintonTournamentPanel({
                   ? `Selected window (${formatTime12hPanel(startTime)} – ${formatTime12hPanel(endTime)}) overlaps an existing tournament booking on ${selectedDate.fullDateLabel}.`
                   : `Available: ${formatTime12hPanel(startTime)} – ${formatTime12hPanel(endTime)} (${durationHours} ${durationHours === 1 ? 'hr' : 'hrs'})`}
             </span>
-            <span className="font-bold tabular-nums shrink-0">
+            <span className="font-bold tabular-nums shrink-0 whitespace-nowrap">
               ₹{(isGovt ? govtRate : publicRate).toLocaleString('en-IN')} incl. GST
             </span>
           </div>
@@ -1031,7 +1047,7 @@ export function BadmintonTournamentPanel({
           <span className="text-[11px] font-bold uppercase text-[#64748B]">General Public</span>
           <p className="font-display text-[19px] font-extrabold text-[#0F172A] mt-0.5 tabular-nums">
             ₹{publicRate.toLocaleString('en-IN')}{' '}
-            <span className="text-[11.5px] font-semibold text-[#64748B]">/ event (Incl. 18% GST)</span>
+            <span className="text-[11.5px] font-semibold text-[#64748B]">/ event (Incl. {gstRatePercent}% GST)</span>
           </p>
         </div>
         <div
@@ -1042,7 +1058,7 @@ export function BadmintonTournamentPanel({
           <span className="text-[11px] font-bold uppercase text-[#0F50DC]">Govt Personnel</span>
           <p className="font-display text-[19px] font-extrabold text-[#165DF5] mt-0.5 tabular-nums">
             ₹{govtRate.toLocaleString('en-IN')}{' '}
-            <span className="text-[11.5px] font-semibold text-[#475569]">/ event (Incl. 18% GST)</span>
+            <span className="text-[11.5px] font-semibold text-[#475569]">/ event (Incl. {gstRatePercent}% GST)</span>
           </p>
         </div>
       </div>

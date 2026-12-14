@@ -99,6 +99,10 @@ export function FlipFadeText({
   const wordsCount = words.length;
 
   useEffect(() => {
+    if (shouldReduceMotion) {
+      setCurrentIndex(0);
+      return;
+    }
     if (wordsCount <= 1) return;
 
     const timer = window.setInterval(() => {
@@ -106,9 +110,9 @@ export function FlipFadeText({
     }, interval);
 
     return () => window.clearInterval(timer);
-  }, [wordsCount, interval]);
+  }, [wordsCount, interval, shouldReduceMotion]);
 
-  const safeIndex = wordsCount > 0 ? currentIndex % wordsCount : 0;
+  const safeIndex = shouldReduceMotion ? 0 : wordsCount > 0 ? currentIndex % wordsCount : 0;
   const currentWord = wordsCount > 0 ? words[safeIndex] : '';
 
   const segments = useMemo(() => segmentPhrase(currentWord), [currentWord]);
@@ -127,13 +131,11 @@ export function FlipFadeText({
         rotateX: 90,
         y: 8,
         opacity: 0,
-        filter: 'blur(6px)',
       }}
       animate={{
         rotateX: 0,
         y: 0,
         opacity: 1,
-        filter: 'blur(0px)',
         transition: {
           duration: letterDuration,
           delay: item.index * staggerDelay,
@@ -144,12 +146,16 @@ export function FlipFadeText({
         rotateX: -90,
         y: -8,
         opacity: 0,
-        filter: 'blur(6px)',
         transition: {
           duration: letterDuration,
           delay: item.index * exitStaggerDelay,
           ease: [0.4, 0, 1, 1],
         },
+      }}
+      style={{
+        backfaceVisibility: 'hidden',
+        WebkitBackfaceVisibility: 'hidden',
+        willChange: 'transform, opacity',
       }}
       className={cn('inline-block', textClassName)}
     >
@@ -161,29 +167,36 @@ export function FlipFadeText({
     <Wrapper
       className={cn(
         inline
-          ? 'inline-block align-baseline'
-          : 'flex items-center justify-center min-h-[200px]',
+          ? 'inline-grid align-baseline min-h-[1.22em] leading-[inherit]'
+          : 'grid place-items-center min-h-[200px]',
         className,
       )}
     >
+      <span className="sr-only">{currentWord}</span>
+      <span
+        aria-hidden="true"
+        className="col-start-1 row-start-1 invisible pointer-events-none select-none whitespace-nowrap"
+      >
+        {currentWord || '\u200B'}
+      </span>
       <AnimatePresence mode="wait">
         {shouldReduceMotion ? (
           <motion.span
             key={`reduced-${safeIndex}-${currentWord}`}
+            aria-hidden="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: Math.min(0.28, letterDuration), ease: 'easeInOut' }}
-            className={cn('inline-block', textClassName)}
+            className={cn('col-start-1 row-start-1 inline-block', textClassName)}
           >
             {currentWord}
           </motion.span>
         ) : (
           <motion.span
             key={`flip-${safeIndex}-${currentWord}`}
-            aria-label={currentWord}
-            style={{ perspective: '1000px' }}
-            className={cn('inline-block', !inline && 'text-center')}
+            aria-hidden="true"
+            className={cn('col-start-1 row-start-1 inline-block', !inline && 'text-center')}
           >
             {segments.map((segment) =>
               segment.isSpace ? (

@@ -88,6 +88,32 @@ function matchesFilter(value: unknown, filter: unknown): boolean {
   }
   if (typeof filter === 'object') {
     const f = filter as AnyRecord;
+    if ('path' in f && Array.isArray(f.path)) {
+      let cursor: unknown = value;
+      for (const segment of f.path) {
+        if (cursor && typeof cursor === 'object' && !Array.isArray(cursor)) {
+          cursor = (cursor as AnyRecord)[String(segment)];
+        } else {
+          cursor = undefined;
+          break;
+        }
+      }
+      if ('array_contains' in f) {
+        if (!Array.isArray(cursor)) return false;
+        const target = f.array_contains;
+        if (Array.isArray(target)) {
+          if (!target.every((item) => cursor instanceof Array && cursor.some((el) => valuesMatch(el, item)))) {
+            return false;
+          }
+        } else if (!cursor.some((el) => valuesMatch(el, target))) {
+          return false;
+        }
+      }
+      if ('equals' in f && !valuesMatch(cursor, f.equals)) {
+        return false;
+      }
+      return true;
+    }
     if ('in' in f && Array.isArray(f.in)) {
       if (!f.in.some((item) => valuesMatch(value, item))) return false;
     }
@@ -2430,9 +2456,12 @@ export function createInMemoryPrisma() {
     },
 
     auditLog: {
-      findMany: async ({ where, select, include, orderBy }: AnyRecord = {}) => {
+      findMany: async ({ where, select, include, orderBy, take }: AnyRecord = {}) => {
         const list = auditLogs.filter((a) => matchesWhere(a, where));
-        return sortRecords(list, orderBy).map((a) => projectRecord(a, select, include));
+        const sorted = sortRecords(list, orderBy);
+        const sliced =
+          typeof take === 'number' && take >= 0 ? sorted.slice(0, take) : sorted;
+        return sliced.map((a) => projectRecord(a, select, include));
       },
       create: async ({ data, select, include }: AnyRecord) => {
         const safeDetails =

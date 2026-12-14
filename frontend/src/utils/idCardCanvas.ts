@@ -5,6 +5,7 @@ export interface MemberIdCardRenderInput {
   fullName: string;
   passCode: string;
   planName: string;
+  durationMonths?: number | null;
   facilityName?: string;
   sessionWindow: BackendSessionWindow | string;
   sessionSlot?: string;
@@ -219,7 +220,8 @@ function drawStatusIcon(
 function getStatusPalette(
   renewalStatus: BackendRenewalStatus | null | undefined,
   planName: string,
-  daysRemaining?: number | null
+  daysRemaining?: number | null,
+  durationMonths?: number | null
 ) {
   if (renewalStatus === 'RENEWAL_NEEDED') {
     return {
@@ -250,9 +252,28 @@ function getStatusPalette(
     };
   }
   const upperPlan = planName.toUpperCase();
-  const shortTitle = upperPlan.includes('BADMINTON')
-    ? 'MONTHLY BADMINTON'
-    : '6-MONTH PASS';
+  const validMonths =
+    typeof durationMonths === 'number' && Number.isFinite(durationMonths) && durationMonths > 0
+      ? Math.round(durationMonths)
+      : null;
+  const planMonthMatch = /(\d+)\s*[- ]?\s*MONTH/i.exec(upperPlan);
+
+  let shortTitle: string;
+  if (upperPlan.includes('BADMINTON')) {
+    shortTitle =
+      validMonths && validMonths > 1
+        ? `${validMonths}-MONTH BADMINTON`
+        : 'MONTHLY BADMINTON';
+  } else if (validMonths) {
+    shortTitle = `${validMonths}-MONTH PASS`;
+  } else if (planMonthMatch) {
+    shortTitle = `${planMonthMatch[1]}-MONTH PASS`;
+  } else if (upperPlan.includes('MONTHLY')) {
+    shortTitle = '1-MONTH PASS';
+  } else {
+    shortTitle = 'TRACK PASS';
+  }
+
   return {
     kind: 'ACTIVE' as const,
     bg: '#047857',
@@ -424,7 +445,12 @@ export async function renderMemberIdCardFront(
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
-  const palette = getStatusPalette(input.renewalStatus, input.planName, input.daysRemaining);
+  const palette = getStatusPalette(
+    input.renewalStatus,
+    input.planName,
+    input.daysRemaining,
+    input.durationMonths
+  );
 
   // Pure #FFFFFF card stock
   ctx.fillStyle = '#FFFFFF';

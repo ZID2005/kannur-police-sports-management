@@ -46,6 +46,7 @@ import {
 } from '../../utils/time';
 import { getConflictingPartitions } from '../facilities/facilities.service';
 import { normalizePaymentRefundStatus, RazorpayService } from '../payments/razorpay.service';
+import { isVerifiedGovtUser, resolveEffectiveUserCategory } from '../../utils/userAccess';
 import {
   BOOKING_HOLD_DURATION_MS,
   acquireFacilityDateTxLocks,
@@ -192,10 +193,7 @@ export class BookingsService {
           })
         : [];
 
-    const userCategory =
-      user.role === UserRole.GOVT_PERSONNEL
-        ? UserCategory.GOVT_PERSONNEL
-        : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(user);
 
     // -------------------------------------------------------------------------
     // SPECIAL MODE A: Walking & Running Track Shared Check-In (₹0 · Non-Blocking)
@@ -248,25 +246,68 @@ export class BookingsService {
         );
       }
 
-      // Require an ACTIVE Synthetic Track pass
+      // Require a genuinely unexpired ACTIVE Synthetic Track pass in IST
       const trackFacility = await prisma.facility.findUnique({
         where: { code: FacilityCode.SYNTHETIC_TRACK },
       });
-      const activeTrackPass = trackFacility
-        ? await prisma.membership.findFirst({
-            where: {
-              user_id: user.id,
-              facility_id: trackFacility.id,
-              status: MembershipStatus.ACTIVE,
-            },
-          })
-        : null;
+      const activeTrackPasses = trackFacility
+        ? typeof (prisma.membership as any).findMany === 'function'
+          ? await prisma.membership.findMany({
+              where: {
+                user_id: user.id,
+                facility_id: trackFacility.id,
+                status: MembershipStatus.ACTIVE,
+              },
+            })
+          : await prisma.membership
+              .findFirst({
+                where: {
+                  user_id: user.id,
+                  facility_id: trackFacility.id,
+                  status: MembershipStatus.ACTIVE,
+                },
+              })
+              .then((m) => (m ? [m] : []))
+        : [];
 
-      if (!activeTrackPass) {
+      if (activeTrackPasses.length === 0) {
         throw new AppError(
           'An ACTIVE 6-Month Synthetic Track Pass is required to check in for shared Walking & Running sessions (daily walk-in rent is NA per DO No. 704/2025/KC).',
           403,
           'TRACK_MEMBERSHIP_REQUIRED'
+        );
+      }
+
+      const activeTrackPass = activeTrackPasses.find(
+        (m) => Boolean(m.end_date) && formatDateOnly(new Date(m.end_date!)) >= todayIst
+      );
+      if (!activeTrackPass) {
+        throw new AppError(
+          'Your Synthetic Track Pass has expired. Please renew your membership before checking in for shared Walking & Running sessions.',
+          403,
+          'TRACK_MEMBERSHIP_EXPIRED'
+        );
+      }
+
+      const userConfirmedDayBookings = await prisma.slotBooking.findMany({
+        where: {
+          user_id: user.id,
+          facility_id: facility.id,
+          booking_date: bookingDateObj,
+          status: SlotBookingStatus.CONFIRMED,
+        },
+      });
+      const existingDuplicateCheckIn = (userConfirmedDayBookings as any[]).find(
+        (b) =>
+          (b as any).activity_mode === 'TRACK_CHECKIN' &&
+          formatDateToTime(b.start_time) === resolvedStartStr &&
+          formatEndDateToTime(b.end_time, b.start_time) === resolvedEndStr
+      );
+      if (existingDuplicateCheckIn) {
+        throw new AppError(
+          `You have already checked in for the ${resolvedStartStr}–${resolvedEndStr} Walking & Running Track session on ${input.booking_date} (${existingDuplicateCheckIn.booking_code}).`,
+          409,
+          'ALREADY_CHECKED_IN'
         );
       }
 
@@ -591,6 +632,17 @@ export class BookingsService {
           await acquireFacilityDateTxLocks(tx, facility.id, bookingDateObj, lockKey);
           await releaseExpiredBookingHolds(tx, txNow);
 
+          const overlappingWeeklyBlock = activeWeeklyBlocks.find((wb) =>
+            doTimeRangesOverlap(startTimeDate, endTimeDate, wb.start_time, wb.end_time)
+          );
+          if (overlappingWeeklyBlock) {
+            throw new AppError(
+              `Tournament Hire (${resolvedStartStr}–${resolvedEndStr}) conflicts with recurring weekly schedule block: ${overlappingWeeklyBlock.public_label}`,
+              409,
+              'WEEKLY_BLOCK_CONFLICT'
+            );
+          }
+
           const [existingBlocks, rawExistingBookings] = await Promise.all([
             tx.authorityBlock.findMany({
               where: {
@@ -903,16 +955,18 @@ export class BookingsService {
     // Role restriction check (e.g., Badminton 17:30-19:00 Govt Employees Reserved under DO No. 734/2026/KC)
     for (const seg of requestedSegments) {
       const restrictedRole = seg.managedSlot?.restricted_to_role as UserRole | null | undefined;
-      if (
-        restrictedRole &&
-        user.role !== restrictedRole &&
-        user.role !== UserRole.STAFF_ADMIN
-      ) {
-        throw new AppError(
-          `The ${seg.startStr}–${seg.endStr} slot is reserved exclusively for Government Personnel (${seg.managedSlot?.pricing_tier_label ?? 'Govt Employees Reserved'}).`,
-          403,
-          'SLOT_ROLE_RESTRICTED'
-        );
+      if (restrictedRole && user.role !== UserRole.STAFF_ADMIN) {
+        const isAuthorizedForRestrictedSlot =
+          restrictedRole === UserRole.GOVT_PERSONNEL
+            ? isVerifiedGovtUser(user)
+            : user.role === restrictedRole;
+        if (!isAuthorizedForRestrictedSlot) {
+          throw new AppError(
+            `The ${seg.startStr}–${seg.endStr} slot is reserved exclusively for Government Personnel (${seg.managedSlot?.pricing_tier_label ?? 'Govt Employees Reserved'}).`,
+            403,
+            'SLOT_ROLE_RESTRICTED'
+          );
+        }
       }
     }
 
@@ -1310,10 +1364,7 @@ export class BookingsService {
       orderBy: [{ booking_date: 'desc' }, { start_time: 'desc' }],
     });
 
-    const userCategory =
-      user.role === UserRole.GOVT_PERSONNEL
-        ? UserCategory.GOVT_PERSONNEL
-        : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(user);
 
     // Fetch linked payments when payment delegate exists (safe for minimal unit test mocks)
     const paymentByBookingId = new Map<string, any>();
@@ -1478,14 +1529,21 @@ export class BookingsService {
                 gatewayProvider: (linkedPayment as any).gatewayProvider ?? null,
                 gatewayPaymentId: (linkedPayment as any).gatewayPaymentId ?? null,
                 gatewayOrderId: (linkedPayment as any).gatewayOrderId ?? null,
-                gatewayRefundId: (linkedPayment as any).gatewayRefundId ?? null,
+                gatewayRefundId: bookingRefundsEnabled
+                  ? (linkedPayment as any).gatewayRefundId ?? null
+                  : null,
                 refundedAmount:
+                  bookingRefundsEnabled &&
                   (linkedPayment as any).refundedAmount !== undefined &&
                   (linkedPayment as any).refundedAmount !== null
                     ? Number((linkedPayment as any).refundedAmount).toFixed(2)
                     : null,
-                refundStatus: normalizePaymentRefundStatus((linkedPayment as any).refundStatus),
-                refundedAt: (linkedPayment as any).refundedAt ?? null,
+                refundStatus: bookingRefundsEnabled
+                  ? normalizePaymentRefundStatus((linkedPayment as any).refundStatus)
+                  : null,
+                refundedAt: bookingRefundsEnabled
+                  ? (linkedPayment as any).refundedAt ?? null
+                  : null,
                 paid_at: linkedPayment.created_at,
               }
             : null,

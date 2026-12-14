@@ -64,14 +64,16 @@ export function PasswordInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           className={`auth-input w-full ${
-            compact ? '!h-[40px] !text-[13.5px] pl-9 pr-9' : 'pl-10 pr-11'
+            compact
+              ? '!h-[44px] sm:!h-[40px] text-[16px] sm:text-[13.5px] pl-9 pr-12 sm:pr-10'
+              : 'text-[16px] sm:text-[14.5px] pl-10 pr-12'
           } ${hasError ? 'input-error' : ''}`}
         />
         <button
           type="button"
           aria-label={visible ? 'Hide password' : 'Show password'}
           onClick={() => setVisible((prev) => !prev)}
-          className={`absolute ${compact ? 'right-1.5 w-7 h-7' : 'right-2.5 w-8 h-8'} top-1/2 -translate-y-1/2 rounded-lg flex items-center justify-center text-[#64748B] hover:text-[#0F172A] hover:bg-slate-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#165DF5]/40`}
+          className={`absolute ${compact ? 'right-1 w-10 h-10 min-w-[40px] min-h-[40px] sm:w-8 sm:h-8 sm:min-w-0 sm:min-h-0' : 'right-1.5 w-10 h-10 min-w-[40px] min-h-[40px] sm:w-8 sm:h-8 sm:min-w-0 sm:min-h-0'} top-1/2 -translate-y-1/2 rounded-lg flex items-center justify-center text-[#64748B] hover:text-[#0F172A] hover:bg-slate-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#165DF5]/40`}
         >
           {visible ? (
             <EyeOff className={compact ? 'w-[15px] h-[15px]' : 'w-[17px] h-[17px]'} strokeWidth={1.85} />

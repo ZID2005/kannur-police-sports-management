@@ -49,6 +49,11 @@ interface BookingSummaryCardProps {
   reserving?: boolean;
   disabledReason?: string | null;
   inlineError?: string | null;
+  activeHoldCountdown?: {
+    bookingCode: string;
+    remainingLabel: string;
+    expiresAtIstLabel: string;
+  } | null;
   customSummary?: CustomBookingSummaryOverride | null;
   badmintonAdmissionFee?: number;
   badmintonAdmissionAlreadyPaid?: boolean;
@@ -77,6 +82,7 @@ export function BookingSummaryCard({
   reserving = false,
   disabledReason = null,
   inlineError = null,
+  activeHoldCountdown = null,
   customSummary = null,
   badmintonAdmissionFee = 0,
   badmintonAdmissionAlreadyPaid = false,
@@ -196,21 +202,21 @@ export function BookingSummaryCard({
       {/* Main Receipt-Style Summary Card */}
       <div className="w-full rounded-[24px] bg-white/90 backdrop-blur-2xl border border-slate-200/85 p-5 md:p-6 shadow-[0_20px_48px_-18px_rgba(15,23,42,0.12)] flex flex-col gap-5">
         {/* Card Header */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-[19px] font-bold text-[#0F172A] tracking-[-0.02em]">
             {t('Booking Summary')}
           </h2>
           {venue.operationalStatus !== 'ACTIVE' ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold uppercase tracking-[0.05em]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold uppercase tracking-[0.05em] shrink-0 whitespace-nowrap">
               {venue.operationalStatus === 'CLOSED' ? t('Closed') : t('Maintenance')}
             </span>
           ) : (customSummary ? customSummary.isOpen : slot?.status === 'available') ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-[11px] font-bold uppercase tracking-[0.05em]">
-              <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={2.2} />
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-[11px] font-bold uppercase tracking-[0.05em] shrink-0 whitespace-nowrap">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
               {customSummary?.statusBadgeLabel ?? t('Open Slot')}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold uppercase tracking-[0.05em]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold uppercase tracking-[0.05em] shrink-0 whitespace-nowrap">
               {t('Unavailable')}
             </span>
           )}
@@ -321,7 +327,7 @@ export function BookingSummaryCard({
             </div>
           )}
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {customSummary
                 ? t('Base Rent Fee')
@@ -332,62 +338,62 @@ export function BookingSummaryCard({
                 ? ` (${effectiveHours} hrs)`
                 : ''}
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(standardRentFee)}
             </span>
           </div>
 
           {admissionFeeAmount > 0 && (
-            <div className="flex items-center justify-between text-[#475569]">
-              <span className="inline-flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-3 text-[#475569]">
+              <span className="inline-flex flex-wrap items-center gap-1.5">
                 <span>{t('One-Time Admission Fee')}</span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#165DF5] text-[10px] font-bold">
+                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#165DF5] text-[10px] font-bold whitespace-nowrap">
                   1st Enrollment
                 </span>
               </span>
-              <span className="font-semibold text-[#0F172A] tabular-nums">
+              <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
                 {formatInr(admissionFeeAmount)}
               </span>
             </div>
           )}
 
           {isBadmintonBatch && badmintonAdmissionAlreadyPaid && (
-            <div className="flex items-center justify-between text-emerald-700 text-[12px] bg-emerald-50/75 border border-emerald-200/75 rounded-lg px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-3 text-emerald-700 text-[12px] bg-emerald-50/75 border border-emerald-200/75 rounded-lg px-2.5 py-1.5">
               <span className="font-medium">
                 {t('One-Time Admission Paid')}
               </span>
-              <span className="font-bold tabular-nums">₹0.00</span>
+              <span className="font-bold tabular-nums shrink-0 whitespace-nowrap">₹0.00</span>
             </div>
           )}
 
-          {(concessionDiscount > 0 || (registrant.isGovt && !isBadmintonBatch)) && (
-            <div className="flex items-center justify-between text-emerald-700">
-              <span className="inline-flex items-center gap-1.5 font-medium">
+          {concessionDiscount > 0 && (
+            <div className="flex items-center justify-between gap-3 text-emerald-700">
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-medium">
                 <span>{t('Govt / Police Concession')}</span>
                 {concessionPercent > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold whitespace-nowrap">
                     {concessionPercent}%
                   </span>
                 )}
               </span>
-              <span className="font-semibold tabular-nums">
+              <span className="font-semibold tabular-nums shrink-0 whitespace-nowrap">
                 −{formatInr(concessionDiscount)}
               </span>
             </div>
           )}
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span>
               {resolvedGstMode === 'INCLUSIVE'
                 ? t('Taxable Value')
                 : t('Taxable Subtotal')}
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(taxableSubtotal)}
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-3 text-[#475569]">
             <span className="inline-flex items-center gap-1.5">
               <span>
                 {resolvedGstMode === 'INCLUSIVE'
@@ -395,7 +401,7 @@ export function BookingSummaryCard({
                   : `+ ${gstRatePercent}% GST`}
               </span>
             </span>
-            <span className="font-semibold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(gstAmount)}
             </span>
           </div>
@@ -406,7 +412,7 @@ export function BookingSummaryCard({
                 {t('Refundable Security Deposit')}{' '}
                 <span className="text-[10.5px] font-bold uppercase text-amber-700">(0% GST)</span>
               </span>
-              <span className="font-bold tabular-nums shrink-0">
+              <span className="font-bold tabular-nums shrink-0 whitespace-nowrap">
                 + {formatInr(securityDepositAmount)}
               </span>
             </div>
@@ -414,7 +420,7 @@ export function BookingSummaryCard({
 
           {/* Dashed Receipt Total Divider */}
           <div className="mt-1.5 pt-3.5 border-t border-dashed border-slate-300/90 flex items-center justify-between gap-2">
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <span className="text-[13px] font-semibold text-[#0F172A]">
                 {t('Total Payable')}
               </span>
@@ -424,11 +430,36 @@ export function BookingSummaryCard({
                   : formatGstBadgeLabel(gstRatePercent, resolvedGstMode)}
               </span>
             </div>
-            <span className="font-display text-[25px] font-extrabold text-[#165DF5] tracking-[-0.03em] tabular-nums">
+            <span className="font-display text-[25px] font-extrabold text-[#165DF5] tracking-[-0.03em] tabular-nums shrink-0 whitespace-nowrap">
               {formatInr(totalAmount)}
             </span>
           </div>
         </div>
+
+        {/* Active 10-Minute Payment Hold Live Countdown */}
+        {activeHoldCountdown && (
+          <div
+            role="status"
+            className="px-3.5 py-2.5 rounded-[14px] bg-amber-50 border border-amber-200/90 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]"
+          >
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
+                <p className="font-bold break-words">
+                  {t('Hold Active')} ({activeHoldCountdown.bookingCode})
+                </p>
+                {activeHoldCountdown.expiresAtIstLabel && (
+                  <p className="text-[11px] text-amber-800/90 tabular-nums">
+                    {t('Expires')} {activeHoldCountdown.expiresAtIstLabel} IST
+                  </p>
+                )}
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-white border border-amber-300 font-mono text-[11.5px] font-extrabold text-amber-900 tabular-nums self-start sm:self-auto shrink-0 whitespace-nowrap">
+              {activeHoldCountdown.remainingLabel}
+            </span>
+          </div>
+        )}
 
         {/* Inline Error Alert */}
         {inlineError && (
@@ -466,7 +497,7 @@ export function BookingSummaryCard({
           type="button"
           disabled={isDisabled}
           onClick={onProceedToPayment}
-          className={`btn-primary w-full inline-flex items-center justify-center gap-2 group ${
+          className={`btn-primary !h-auto min-h-[48px] px-4 py-2.5 w-full inline-flex items-center justify-center gap-2 text-center group ${
             isDisabled ? 'opacity-55 cursor-not-allowed pointer-events-none' : ''
           }`}
         >

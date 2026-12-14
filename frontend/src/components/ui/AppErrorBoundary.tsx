@@ -49,12 +49,13 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
       return (
         <ErrorPage
           standalone
+          tone="error"
           code="500"
           title={SERVER_ERROR_TITLE}
           text={SERVER_ERROR_TEXT}
           actions={[
-            { label: 'Try Again', onClick: this.handleTryAgain },
-            { label: 'Back to Home', href: '/' },
+            { label: 'Try Again', onClick: this.handleTryAgain, icon: 'retry' },
+            { label: 'Back to Home', href: '/', icon: 'home' },
           ]}
         />
       );
@@ -72,12 +73,13 @@ export function RouteErrorFallback() {
   return (
     <ErrorPage
       standalone
+      tone="error"
       code="500"
       title={SERVER_ERROR_TITLE}
       text={SERVER_ERROR_TEXT}
       actions={[
-        { label: 'Try Again', onClick: () => window.location.reload() },
-        { label: 'Back to Home', href: '/' },
+        { label: 'Try Again', onClick: () => window.location.reload(), icon: 'retry' },
+        { label: 'Back to Home', href: '/', icon: 'home' },
       ]}
     />
   );

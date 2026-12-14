@@ -78,8 +78,8 @@ export default function ResetPasswordPage() {
       <div className="ambient-glow-tr" aria-hidden="true" />
       <div className="ambient-glow-bl" aria-hidden="true" />
 
-      <div className="auth-shell-frame relative z-10 w-full max-w-[500px] p-6 sm:p-9">
-        <div className="flex items-center justify-between gap-3 mb-6">
+      <div className="auth-shell-frame relative z-10 w-full max-w-[500px] p-5 sm:p-9">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <Link
             to="/login"
             className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors group"

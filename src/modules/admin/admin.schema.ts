@@ -735,7 +735,11 @@ export const slotTimeBandSchema = z.enum(['MORNING', 'AFTERNOON', 'EVENING', 'AL
 
 export const bulkUpdateSlotPricingSchema = z
   .object({
-    slot_ids: z.array(z.string().uuid('Each slot_id must be a valid UUID.')).min(1).optional(),
+    slot_ids: z
+      .array(z.string().uuid('Each slot_id must be a valid UUID.'))
+      .min(1)
+      .max(200, 'slot_ids cannot exceed 200 entries.')
+      .optional(),
     time_band: slotTimeBandSchema.optional(),
     date: z
       .string()

@@ -93,6 +93,14 @@
   padding: 0 0.85em 0 0.95em;
   white-space: nowrap;
 }
+@media (max-width: 639px) {
+  .dh-dbutton[data-size="sm"] {
+    min-height: 44px;
+    height: auto;
+    padding-block: 0.5rem;
+    justify-content: center;
+  }
+}
 .dh-dbutton:disabled {
   opacity: 0.55;
   cursor: not-allowed;

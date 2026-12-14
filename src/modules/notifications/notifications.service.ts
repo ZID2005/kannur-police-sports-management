@@ -30,16 +30,20 @@ export interface UserNotificationItem {
   link: string;
 }
 
-const RELEVANT_AUDIT_CATEGORIES = [
+const DIRECT_USER_AUDIT_CATEGORIES = [
   'BOOKING_REFUND_INITIATED',
   'BOOKING_REFUND_PROCESSED',
   'BOOKING_REFUND_FAILED',
   'BOOKING_CANCELLATION',
-  'AUTHORITY_SLOT_BLOCK',
-  'FACILITY_SLOT_BLOCKED',
+  'BOOKING_BLOCK_OVERRIDE',
   'GOVT_PEN_APPROVED',
   'GOVT_PEN_DECLINED',
   'GOVT_PEN_REVOKED',
+];
+
+const LEGACY_BLOCK_AUDIT_CATEGORIES = [
+  'AUTHORITY_SLOT_BLOCK',
+  'FACILITY_SLOT_BLOCKED',
 ];
 
 function toIsoTimestamp(value: unknown, fallback: Date = new Date()): string {
@@ -95,12 +99,7 @@ export class NotificationsService {
     const membershipDelegate = (prisma as any).membership;
     const auditLogDelegate = (prisma as any).auditLog;
 
-    const [userPayments, userBookings, userMemberships, recentAuditLogs]: [
-      any[],
-      any[],
-      any[],
-      any[],
-    ] = await Promise.all([
+    const [userPayments, userBookings, userMemberships]: [any[], any[], any[]] = await Promise.all([
       paymentDelegate && typeof paymentDelegate.findMany === 'function'
         ? paymentDelegate.findMany({
             where: { user_id: actor.id },
@@ -121,16 +120,81 @@ export class NotificationsService {
             orderBy: { created_at: 'desc' },
           })
         : Promise.resolve([]),
+    ]);
+
+    const ownedTargetRefs = new Set<string>([actor.id]);
+    for (const b of userBookings) {
+      if (b.booking_code) ownedTargetRefs.add(b.booking_code);
+      if (b.id) ownedTargetRefs.add(b.id);
+    }
+    for (const m of userMemberships) {
+      if (m.pass_code) ownedTargetRefs.add(m.pass_code);
+      if (m.id) ownedTargetRefs.add(m.id);
+    }
+    for (const p of userPayments) {
+      if (p.receipt_no) ownedTargetRefs.add(p.receipt_no);
+      if (p.id) ownedTargetRefs.add(p.id);
+    }
+
+    const directAuditLogs: any[] =
       auditLogDelegate && typeof auditLogDelegate.findMany === 'function'
-        ? auditLogDelegate
+        ? await auditLogDelegate
             .findMany({
-              where: { action_category: { in: RELEVANT_AUDIT_CATEGORIES } },
+              where: {
+                action_category: { in: DIRECT_USER_AUDIT_CATEGORIES },
+                target_ref_id: { in: Array.from(ownedTargetRefs) },
+              },
               orderBy: { created_at: 'desc' },
-              take: 250,
+              take: 100,
             })
             .catch(() => [])
-        : Promise.resolve([]),
-    ]);
+        : [];
+
+    const coveredBookingCodes = new Set<string>();
+    for (const log of directAuditLogs) {
+      if (
+        (log.action_category === 'BOOKING_BLOCK_OVERRIDE' ||
+          log.action_category === 'BOOKING_CANCELLATION') &&
+        typeof log.target_ref_id === 'string' &&
+        log.target_ref_id.trim().length > 0
+      ) {
+        coveredBookingCodes.add(log.target_ref_id);
+      }
+    }
+
+    const uncoveredCancelledCodes = Array.from(
+      new Set(
+        userBookings
+          .filter(
+            (b) =>
+              b.status === 'CANCELLED' &&
+              typeof b.booking_code === 'string' &&
+              b.booking_code.trim().length > 0 &&
+              !coveredBookingCodes.has(b.booking_code)
+          )
+          .map((b) => String(b.booking_code))
+      )
+    );
+
+    const legacyBlockLogs: any[] =
+      uncoveredCancelledCodes.length > 0 &&
+      auditLogDelegate &&
+      typeof auditLogDelegate.findMany === 'function'
+        ? await auditLogDelegate
+            .findMany({
+              where: {
+                action_category: { in: LEGACY_BLOCK_AUDIT_CATEGORIES },
+                OR: uncoveredCancelledCodes.map((code) => ({
+                  details: { path: ['overridden_bookings'], array_contains: [code] },
+                })),
+              },
+              orderBy: { created_at: 'desc' },
+              take: 50,
+            })
+            .catch(() => [])
+        : [];
+
+    const recentAuditLogs = [...directAuditLogs, ...legacyBlockLogs];
 
     const bookingById = new Map<string, any>();
     const bookingByCode = new Map<string, any>();
@@ -154,6 +218,44 @@ export class NotificationsService {
       if (readAtMs === null || Number.isNaN(readAtMs)) return false;
       const itemMs = new Date(iso).getTime();
       return Number.isFinite(itemMs) && itemMs <= readAtMs;
+    };
+
+    const pushSlotBlockedNotification = (
+      logId: string,
+      createdAt: unknown,
+      code: string,
+      booking: any,
+      seenEvents: Set<string>,
+      seenCodes: Set<string>
+    ): void => {
+      if (seenCodes.has(code)) return;
+      const dedupeKey = `block:${logId}:${code}`;
+      if (seenEvents.has(dedupeKey)) return;
+      seenEvents.add(dedupeKey);
+      seenCodes.add(code);
+
+      const timestamp = toIsoTimestamp(createdAt);
+      const facilityName = booking.facility?.name ?? 'Sports Facility';
+      const dateLabel = formatDateOnly(booking.booking_date);
+      const slotRange = `${formatDateToTime(booking.start_time)}–${formatEndDateToTime(
+        booking.end_time,
+        booking.start_time
+      )}`;
+      rawItems.push({
+        id: dedupeKey,
+        type: 'BOOKING_CANCELLED_BY_ADMIN',
+        category: 'BOOKING',
+        title: 'Booking Cancelled (Slot Blocked)',
+        message: `Booking ${code} (${facilityName} on ${dateLabel}, ${slotRange}): Your reserved slot was affected by an official department schedule update or maintenance block. Please contact the Sports Complex desk for assistance.`,
+        amount: null,
+        bookingCode: code,
+        refundId: null,
+        paymentId: null,
+        refundStatus: null,
+        timestamp,
+        read: isReadTimestamp(timestamp),
+        link: '/my-bookings',
+      });
     };
 
     const rawItems: UserNotificationItem[] = [];
@@ -346,8 +448,23 @@ export class NotificationsService {
 
     // 3. Admin booking cancellations & authority slot blocks
     const seenAdminBookingEvents = new Set<string>();
+    const seenBlockOverrideCodes = new Set<string>();
     for (const log of recentAuditLogs) {
       if (
+        log.action_category === 'BOOKING_BLOCK_OVERRIDE' &&
+        typeof log.target_ref_id === 'string' &&
+        bookingByCode.has(log.target_ref_id)
+      ) {
+        const code = log.target_ref_id;
+        pushSlotBlockedNotification(
+          String(log.id),
+          log.created_at,
+          code,
+          bookingByCode.get(code)!,
+          seenAdminBookingEvents,
+          seenBlockOverrideCodes
+        );
+      } else if (
         log.action_category === 'AUTHORITY_SLOT_BLOCK' ||
         log.action_category === 'FACILITY_SLOT_BLOCKED'
       ) {
@@ -358,39 +475,14 @@ export class NotificationsService {
           if (typeof rawCode !== 'string') continue;
           const booking = bookingByCode.get(rawCode);
           if (!booking) continue;
-          const dedupeKey = `block:${log.id}:${rawCode}`;
-          if (seenAdminBookingEvents.has(dedupeKey)) continue;
-          seenAdminBookingEvents.add(dedupeKey);
-
-          const timestamp = toIsoTimestamp(log.created_at);
-          const facilityName = booking.facility?.name ?? 'Sports Facility';
-          const dateLabel = formatDateOnly(booking.booking_date);
-          const slotRange = `${formatDateToTime(booking.start_time)}–${formatEndDateToTime(
-            booking.end_time,
-            booking.start_time
-          )}`;
-          const blockReason =
-            typeof log.details?.internal_reason === 'string' && log.details.internal_reason.trim()
-              ? log.details.internal_reason.trim()
-              : typeof log.details?.reason === 'string' && log.details.reason.trim()
-                ? log.details.reason.trim()
-                : 'Facility reserved or blocked by administration.';
-
-          rawItems.push({
-            id: dedupeKey,
-            type: 'BOOKING_CANCELLED_BY_ADMIN',
-            category: 'BOOKING',
-            title: 'Booking Cancelled (Slot Blocked)',
-            message: `Booking ${rawCode} (${facilityName} on ${dateLabel}, ${slotRange}) was cancelled due to an authority slot block: ${blockReason}`,
-            amount: null,
-            bookingCode: rawCode,
-            refundId: null,
-            paymentId: null,
-            refundStatus: null,
-            timestamp,
-            read: isReadTimestamp(timestamp),
-            link: '/my-bookings',
-          });
+          pushSlotBlockedNotification(
+            String(log.id),
+            log.created_at,
+            rawCode,
+            booking,
+            seenAdminBookingEvents,
+            seenBlockOverrideCodes
+          );
         }
       } else if (
         log.action_category === 'BOOKING_CANCELLATION' &&

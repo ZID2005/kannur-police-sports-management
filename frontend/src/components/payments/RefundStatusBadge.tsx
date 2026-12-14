@@ -84,7 +84,7 @@ export function RefundStatusBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${meta.badgeClass} ${
+      className={`inline-flex items-center gap-1.5 max-w-full rounded-xl sm:rounded-full font-semibold leading-snug text-left ${meta.badgeClass} ${
         compact ? 'px-2 py-0.5 text-[10.5px]' : 'px-2.5 py-0.5 text-[11px]'
       }`}
     >
@@ -95,7 +95,7 @@ export function RefundStatusBadge({
       ) : (
         <Clock className="w-3 h-3 shrink-0" />
       )}
-      <span>
+      <span className="min-w-0 break-words">
         {meta.label}
         {amountSuffix}
       </span>
@@ -131,15 +131,15 @@ export function GatewayReferenceStrip({
       }`}
     >
       {gatewayPaymentId && (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/90 font-mono text-[#334155]">
+        <span className="inline-flex items-center gap-1 max-w-full min-w-0 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/90 font-mono text-[#334155]">
           <CreditCard className="w-3 h-3 text-[#165DF5] shrink-0" />
-          <span>{gatewayPaymentId}</span>
+          <span className="min-w-0 break-all">{gatewayPaymentId}</span>
         </span>
       )}
       {visibleRefundId && (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/90 font-mono text-[#334155]">
+        <span className="inline-flex items-center gap-1 max-w-full min-w-0 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/90 font-mono text-[#334155]">
           <RotateCcw className="w-3 h-3 text-slate-500 shrink-0" />
-          <span>{visibleRefundId}</span>
+          <span className="min-w-0 break-all">{visibleRefundId}</span>
         </span>
       )}
       <RefundStatusBadge

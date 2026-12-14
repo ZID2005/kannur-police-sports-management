@@ -30,7 +30,7 @@ export function TrackFacilityCard({
   return (
     <div
       style={{ animationDelay: `${animationDelayMs}ms` }}
-      className="home-facility-card animate-fade-rise col-span-2 md:col-span-1 md:col-start-1 md:row-start-1 md:row-span-2 relative rounded-[28px] md:rounded-[32px] overflow-hidden shadow-[0_18px_42px_-16px_rgba(15,23,42,0.16)] border border-white/85 h-[310px] md:h-[560px] flex flex-col justify-between p-3.5 md:p-4 group bg-gradient-to-br from-[#C85A3A] via-[#9D3B26] to-[#1E3A5F]"
+      className="home-facility-card animate-fade-rise col-span-1 sm:col-span-2 lg:col-span-1 lg:col-start-1 lg:row-start-1 lg:row-span-2 relative rounded-[28px] md:rounded-[32px] overflow-hidden shadow-[0_18px_42px_-16px_rgba(15,23,42,0.16)] border border-white/85 h-[310px] lg:min-h-[560px] lg:h-full flex flex-col justify-between p-3.5 md:p-4 group bg-gradient-to-br from-[#C85A3A] via-[#9D3B26] to-[#1E3A5F]"
     >
       {/* Photo Background */}
       {!imgError && (
@@ -79,16 +79,7 @@ export function TrackFacilityCard({
 
       {/* Frosted Glass Bottom Strip */}
       {activeMembership ? (
-        <div
-          className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          style={{
-            background: 'rgba(248, 251, 255, 0.86)',
-            backdropFilter: 'blur(32px) saturate(150%)',
-            WebkitBackdropFilter: 'blur(32px) saturate(150%)',
-            border: '1px solid rgba(255, 255, 255, 0.92)',
-            boxShadow: '0 12px 32px -10px rgba(15, 23, 42, 0.16)',
-          }}
-        >
+        <div className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex flex-col sm:flex-row sm:items-center md:flex-col md:items-stretch xl:flex-row xl:items-center justify-between gap-3 bg-[#F8FBFF]/[0.88] backdrop-blur-md md:backdrop-blur-2xl border border-white/95 shadow-[0_12px_32px_-10px_rgba(15,23,42,0.16)]">
           <div className="min-w-0">
             <h3 className="font-display text-[19px] md:text-[21px] font-bold text-[#111418] tracking-[-0.02em] leading-tight">
               {activeMembership.facilityName}
@@ -102,22 +93,13 @@ export function TrackFacilityCard({
           </div>
           <Link
             to={activeMembership.to}
-            className="px-4 py-2.5 md:px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] md:text-[14px] whitespace-nowrap shadow-[0_6px_18px_rgba(31,111,255,0.3)] transition self-start sm:self-auto"
+            className="px-4 py-2.5 md:px-5 rounded-full bg-[#1F6FFF] hover:bg-[#155EE6] text-white font-semibold text-[13.5px] md:text-[14px] whitespace-nowrap shadow-[0_6px_18px_rgba(31,111,255,0.3)] transition self-start sm:self-auto md:self-stretch md:text-center xl:self-auto"
           >
             {activeMembership.ctaLabel}
           </Link>
         </div>
       ) : (
-        <div
-          className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex flex-col gap-3.5"
-          style={{
-            background: 'rgba(248, 251, 255, 0.86)',
-            backdropFilter: 'blur(32px) saturate(150%)',
-            WebkitBackdropFilter: 'blur(32px) saturate(150%)',
-            border: '1px solid rgba(255, 255, 255, 0.92)',
-            boxShadow: '0 12px 32px -10px rgba(15, 23, 42, 0.16)',
-          }}
-        >
+        <div className="relative z-10 rounded-[22px] md:rounded-[24px] p-4 md:p-5 flex flex-col gap-3.5 bg-[#F8FBFF]/[0.88] backdrop-blur-md md:backdrop-blur-2xl border border-white/95 shadow-[0_12px_32px_-10px_rgba(15,23,42,0.16)]">
           <div>
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-[20px] md:text-[22px] font-bold text-[#111418] tracking-[-0.02em] leading-tight">

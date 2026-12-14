@@ -493,6 +493,17 @@ export class AuthService {
       );
     }
 
+    const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    if (typeof (prisma.passwordResetToken as any).deleteMany === 'function') {
+      await prisma.passwordResetToken
+        .deleteMany({
+          where: {
+            expires_at: { lt: cutoff24h },
+          },
+        })
+        .catch(() => {});
+    }
+
     const normalizedEmail = input.email.trim().toLowerCase();
     const user = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -595,21 +606,39 @@ export class AuthService {
     }
 
     const nextHash = await hashPassword(input.new_password);
-    const nextTokenVersion = Number(user.token_version ?? 0) + 1;
 
     await prisma.$transaction(async (tx) => {
-      await tx.passwordResetToken.update({
-        where: { id: tokenRecord.id },
-        data: { used_at: now },
+      const claimTime = new Date();
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: {
+          id: tokenRecord.id,
+          used_at: null,
+          expires_at: { gt: claimTime },
+        },
+        data: { used_at: claimTime },
       });
+
+      if (claimed.count !== 1) {
+        throw new AppError(
+          'This password reset link is invalid or has expired. Please request a new reset link.',
+          400,
+          'INVALID_OR_EXPIRED_RESET_TOKEN'
+        );
+      }
 
       await tx.passwordResetToken.updateMany({
         where: {
           user_id: user.id,
           used_at: null,
         },
-        data: { used_at: now },
+        data: { used_at: claimTime },
       });
+
+      const currentUser = await tx.user.findUnique({
+        where: { id: user.id },
+        select: { token_version: true },
+      });
+      const nextTokenVersion = Number(currentUser?.token_version ?? user.token_version ?? 0) + 1;
 
       await tx.user.update({
         where: { id: user.id },

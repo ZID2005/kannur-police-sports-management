@@ -19,6 +19,10 @@ import {
 } from '../../utils/sequenceIds';
 import { formatDateOnly } from '../../utils/time';
 import {
+  isVerifiedGovtUser,
+  resolveEffectiveUserCategory,
+} from '../../utils/userAccess';
+import {
   computeOfficialRenewalPricing,
   computeRenewalValidityWindow,
   getOfficialRenewalPlanSpec,
@@ -395,9 +399,12 @@ export class MembershipsService {
     }
 
     // 3. Lookup tariff for user category (prefer official 6-Month Pass tariff when duration = 6)
-    const userCategory =
-      user.role === UserRole.GOVT_PERSONNEL ? UserCategory.GOVT_PERSONNEL : UserCategory.PUBLIC;
+    const isGovtVerified = isVerifiedGovtUser(user);
+    const userCategory = resolveEffectiveUserCategory(user);
     const isPoliceWaiver = Boolean(input.is_police_waiver);
+    const requiresAdminWaiverReview = isPoliceWaiver && !isGovtVerified;
+    const effectiveInstantCheckout =
+      Boolean(input.instant_checkout) && !requiresAdminWaiverReview;
 
     const { tariff, publicTariff } = await resolveMembershipTariffsForDuration(
       facility.id,
@@ -406,7 +413,7 @@ export class MembershipsService {
     );
 
     const passCode = await generateUniquePassCode();
-    const initialStatus = input.instant_checkout
+    const initialStatus = effectiveInstantCheckout
       ? MembershipStatus.APPROVED_UNPAID
       : MembershipStatus.PENDING_APPROVAL;
 
@@ -519,6 +526,7 @@ export class MembershipsService {
     });
 
     return {
+      requires_admin_verification: requiresAdminWaiverReview,
       membership: {
         ...createdMembership,
         valid_until: createdRenewalMeta.valid_until,
@@ -526,8 +534,9 @@ export class MembershipsService {
         days_remaining: createdRenewalMeta.days_remaining,
         days_overdue: createdRenewalMeta.days_overdue,
         gst_mode: facilityGstMode,
-        payment_locked: !input.instant_checkout,
-        payment_unlocked: input.instant_checkout,
+        payment_locked: !effectiveInstantCheckout,
+        payment_unlocked: effectiveInstantCheckout,
+        requires_admin_verification: requiresAdminWaiverReview,
         calculated_tariff: feeCalculation,
         pricing_breakdown: pricingBreakdown,
         status_timeline: buildStatusTimeline(createdMembership),
@@ -540,8 +549,7 @@ export class MembershipsService {
    * Returns the logged-in user's memberships, status timeline, and calculated tariff fee.
    */
   static async getMyMemberships(user: AuthenticatedUser) {
-    const userCategory =
-      user.role === UserRole.GOVT_PERSONNEL ? UserCategory.GOVT_PERSONNEL : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(user);
 
     const memberships = await prisma.membership.findMany({
       where: { user_id: user.id },
@@ -646,12 +654,16 @@ export class MembershipsService {
         });
 
         const planSpec = getOfficialRenewalPlanSpec(m.facility?.code, m.duration_months);
-        const qrToken = signMemberIdCardQrToken({
-          membershipId: m.id,
-          userId: m.user_id,
-          passCode: m.pass_code,
-        });
-        const qrVerificationUrl = buildMemberIdCardVerificationUrl(qrToken);
+        const isEligibleForIdCard =
+          m.status === MembershipStatus.ACTIVE || m.status === MembershipStatus.EXPIRED;
+        const qrToken = isEligibleForIdCard
+          ? signMemberIdCardQrToken({
+              membershipId: m.id,
+              userId: m.user_id,
+              passCode: m.pass_code,
+            })
+          : null;
+        const qrVerificationUrl = qrToken ? buildMemberIdCardVerificationUrl(qrToken) : null;
         const validFrom = m.start_date ? formatDateOnly(new Date(m.start_date)) : null;
 
         let renewalFeePreview: Record<string, unknown> | null = null;
@@ -979,6 +991,17 @@ export class MembershipsService {
         'You are not authorized to access another member’s ID card.',
         403,
         'FORBIDDEN_MEMBERSHIP_ACCESS'
+      );
+    }
+
+    if (
+      existing.status !== MembershipStatus.ACTIVE &&
+      existing.status !== MembershipStatus.EXPIRED
+    ) {
+      throw new AppError(
+        'Member ID Card and Gate QR code are only issued once your membership is active.',
+        403,
+        'ID_CARD_NOT_ISSUED'
       );
     }
 
@@ -1533,8 +1556,7 @@ export class MembershipsService {
     }
 
     const nextDuration = input.duration_months ?? membership.duration_months;
-    const userCategory =
-      user.role === UserRole.GOVT_PERSONNEL ? UserCategory.GOVT_PERSONNEL : UserCategory.PUBLIC;
+    const userCategory = resolveEffectiveUserCategory(user);
 
     const { tariff, publicTariff } = await resolveMembershipTariffsForDuration(
       membership.facility_id,

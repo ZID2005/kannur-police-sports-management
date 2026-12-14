@@ -1126,6 +1126,28 @@ export class AdminService {
       ipAddress,
     });
 
+    for (const conflictBooking of overlappingBookings) {
+      await recordAuditLog({
+        officerId: officer.id,
+        actionCategory: 'BOOKING_BLOCK_OVERRIDE',
+        actionDescription: `Booking '${conflictBooking.booking_code}' on '${facility.name}' (${input.block_date}) was cancelled due to an official authority slot block.`,
+        targetRefId: conflictBooking.booking_code,
+        details: {
+          officer_username: officer.username,
+          officer_role: officer.role,
+          target_entity: 'SLOT',
+          booking_id: conflictBooking.id,
+          booking_code: conflictBooking.booking_code,
+          block_id: createdBlock.id,
+          facility_code: facility.code,
+          facility_name: facility.name,
+          block_date: input.block_date,
+          overridden_bookings: [conflictBooking.booking_code],
+        },
+        ipAddress,
+      });
+    }
+
     return {
       authority_block: {
         ...createdBlock,
@@ -5378,6 +5400,29 @@ export class AdminService {
         },
         ipAddress,
       });
+
+      for (const conflict of bookingsToCancel) {
+        await recordAuditLog({
+          officerId: officer.id,
+          actionCategory: 'BOOKING_BLOCK_OVERRIDE',
+          actionDescription: `Booking '${conflict.booking_code}' on '${facility.name}' (${targetDateStr}) was cancelled due to an official authority slot block.`,
+          targetRefId: conflict.booking_code,
+          details: {
+            officer_username: officer.username,
+            officer_role: officer.role,
+            target_entity: 'SLOT',
+            booking_id: conflict.id,
+            booking_code: conflict.booking_code,
+            block_id: activeBlockRecord.id,
+            slot_id: slot.id,
+            facility_code: facility.code,
+            facility_name: facility.name,
+            date: targetDateStr,
+            overridden_bookings: [conflict.booking_code],
+          },
+          ipAddress,
+        });
+      }
     } else {
       const previousBlockType =
         overlappingBlocks.length > 0

@@ -44,7 +44,7 @@ export default function TermsConditionsPage() {
           </p>
         </div>
 
-        <div className="p-6 sm:p-8 flex flex-col gap-5">
+        <div className="p-4 sm:p-8 flex flex-col gap-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Eligibility & Account Accuracy */}
             <div className="rounded-2xl bg-slate-50/90 border border-slate-200/85 p-4 flex items-start gap-3">
@@ -174,7 +174,14 @@ export default function TermsConditionsPage() {
 
           <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
             <span className="text-[12.5px] text-[#64748B]">
-              {t('Sports Complex Office Desk: 0497-2763333 · Kannur City Police')}
+              {t('Sports Complex Office Desk:')}{' '}
+              <a
+                href="tel:04972763333"
+                className="font-semibold text-[#165DF5] hover:underline tabular-nums"
+              >
+                0497-2763333
+              </a>{' '}
+              · {t('Kannur City Police')}
             </span>
             <div className="flex flex-wrap items-center gap-4 text-[13px] font-semibold">
               <Link to="/privacy-policy" className="text-[#165DF5] hover:underline">

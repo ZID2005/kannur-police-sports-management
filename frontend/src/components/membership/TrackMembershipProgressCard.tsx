@@ -69,16 +69,14 @@ export function TrackMembershipProgressCard({
         </div>
 
         <div
-          className={`w-full sm:w-auto shrink-0 self-start ${
-            showReceiptLink ? 'grid grid-cols-2 sm:flex items-center gap-2' : 'flex items-center gap-2'
-          }`}
+          className="w-full sm:w-auto shrink-0 self-start flex flex-col sm:flex-row sm:items-center gap-2.5"
         >
           {progress.isExpiringSoon ? (
             <DitherButton
               tone="warning"
               size="sm"
               to="/membership"
-              className="whitespace-nowrap justify-center"
+              className="w-full sm:w-auto whitespace-nowrap justify-center"
             >
               {progress.daysRemaining <= 0
                 ? t('Expiring Today')
@@ -87,7 +85,7 @@ export function TrackMembershipProgressCard({
           ) : (
             <Link
               to="/membership"
-              className="btn-primary !h-10 sm:!h-9 px-3.5 sm:px-4 text-[12.5px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="btn-primary w-full sm:w-auto min-h-[44px] sm:min-h-0 !h-auto sm:!h-9 py-2.5 sm:py-0 px-3.5 sm:px-4 text-[12.5px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span>{t('Renew Membership')}</span>
@@ -98,7 +96,7 @@ export function TrackMembershipProgressCard({
           {showReceiptLink && (
             <Link
               to="/membership/pass"
-              className="btn-glass !h-10 sm:!h-9 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="btn-glass w-full sm:w-auto min-h-[44px] sm:min-h-0 !h-auto sm:!h-9 py-2.5 sm:py-0 px-3.5 text-[12.5px] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <ReceiptText className="w-3.5 h-3.5 text-[#165DF5] shrink-0" />
               <span>{t('View Receipt')}</span>

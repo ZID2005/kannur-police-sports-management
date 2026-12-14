@@ -8,6 +8,7 @@ import {
   Hash,
   Loader2,
   LogOut,
+  Pencil,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -17,6 +18,7 @@ import {
 import { ApiError, usersApi } from '@/api/client';
 import { DotMatrix } from '@/components/ui/DotMatrix';
 import { useAuth } from '@/context/AuthContext';
+import { formatIstTime } from '@/utils/istDate';
 import './pending-approval-gate.css';
 
 const PEN_NUMBER_REGEX = /^\d{6}$/;
@@ -50,13 +52,17 @@ export function PendingApprovalGate() {
   const [departmentInput, setDepartmentInput] = useState('');
   const [submittingResubmit, setSubmittingResubmit] = useState(false);
   const [switchingPublic, setSwitchingPublic] = useState(false);
+  const [confirmingSwitchPublic, setConfirmingSwitchPublic] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [editingPendingPen, setEditingPendingPen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isGateActive) return;
     setPenInput(user?.penNumber ?? '');
     setDepartmentInput(user?.govtDepartment ?? '');
+    setEditingPendingPen(false);
+    setConfirmingSwitchPublic(false);
     setFormError(null);
     setStatusFeedback(null);
   }, [isGateActive, status, user?.penNumber, user?.govtDepartment]);
@@ -88,7 +94,7 @@ export function PendingApprovalGate() {
         return;
       }
       if (refreshed.govtVerificationStatus === 'PENDING') {
-        const checkedAt = new Date().toLocaleTimeString('en-IN', {
+        const checkedAt = formatIstTime(new Date(), {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit',
@@ -96,7 +102,7 @@ export function PendingApprovalGate() {
         });
         setStatusFeedback({
           tone: 'info',
-          message: `Still under review by Kannur City Police Administration. Last checked at ${checkedAt}.`,
+          message: `Still under review by Kannur City Police Administration. Last checked at ${checkedAt} IST.`,
         });
       } else if (refreshed.govtVerificationStatus === 'APPROVED') {
         setStatusFeedback({
@@ -139,6 +145,13 @@ export function PendingApprovalGate() {
         govtDepartment: departmentInput.trim() || null,
       });
       await refreshUser();
+      if (!isDeclined) {
+        setEditingPendingPen(false);
+        setStatusFeedback({
+          tone: 'success',
+          message: `PEN details updated to ${cleanPen} and resubmitted for Admin verification.`,
+        });
+      }
     } catch (err) {
       setFormError(
         err instanceof ApiError
@@ -158,6 +171,7 @@ export function PendingApprovalGate() {
 
     try {
       await usersApi.switchToPublic();
+      setConfirmingSwitchPublic(false);
       await refreshUser();
     } catch (err) {
       setFormError(
@@ -169,6 +183,54 @@ export function PendingApprovalGate() {
       setSwitchingPublic(false);
     }
   };
+
+  const renderSwitchPublicConfirmation = () => (
+    <div
+      role="alertdialog"
+      aria-labelledby="confirm-switch-public-title"
+      className="w-full rounded-2xl bg-amber-50/90 border border-amber-200/90 p-3.5 sm:p-4 text-left flex flex-col gap-3"
+    >
+      <div className="flex items-start gap-2.5">
+        <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+        <div className="min-w-0">
+          <p id="confirm-switch-public-title" className="text-[13px] font-bold text-[#0F172A]">
+            Switch to General Public account?
+          </p>
+          <p className="text-[12px] text-[#475569] mt-0.5 leading-relaxed">
+            This removes Govt / Police concession eligibility and unlocks immediate portal access at standard General Public tariffs.
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
+        <button
+          type="button"
+          disabled={switchingPublic}
+          onClick={() => setConfirmingSwitchPublic(false)}
+          className="btn-glass min-h-[44px] !h-auto py-2 px-4 text-[13px] flex-1"
+        >
+          Keep Pending
+        </button>
+        <button
+          type="button"
+          disabled={switchingPublic}
+          onClick={handleSwitchToPublic}
+          className="btn-primary min-h-[44px] !h-auto py-2 px-4 text-[13px] flex-1 inline-flex items-center justify-center gap-2"
+        >
+          {switchingPublic ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>Switching...</span>
+            </>
+          ) : (
+            <>
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Confirm Switch</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
 
   const handleSignOut = async () => {
     if (signingOut) return;
@@ -229,14 +291,36 @@ export function PendingApprovalGate() {
 
             {/* Submitted PEN & Department Summary */}
             <div className="pen-gate-text-reveal pen-gate-delay-2 w-full mt-5 rounded-2xl bg-slate-50/90 border border-slate-200/85 px-4 py-3.5 text-left">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-[12px] font-semibold text-[#64748B]">
                   <ShieldCheck className="w-4 h-4 text-[#165DF5]" />
                   <span>Submitted PEN Number</span>
                 </div>
-                <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200/85 font-mono text-[13.5px] font-bold tracking-wider text-[#0F50DC]">
-                  {user.penNumber || 'Not provided'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200/85 font-mono text-[13.5px] font-bold tracking-wider text-[#0F50DC]">
+                    {user.penNumber || 'Not provided'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={checkingStatus || submittingResubmit || switchingPublic || signingOut}
+                    onClick={() => {
+                      setEditingPendingPen((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          setPenInput(user.penNumber ?? '');
+                          setDepartmentInput(user.govtDepartment ?? '');
+                        }
+                        setFormError(null);
+                        setStatusFeedback(null);
+                        return next;
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-[12px] font-semibold text-[#165DF5] transition disabled:opacity-50"
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>{editingPendingPen ? 'Cancel' : 'Edit PEN'}</span>
+                  </button>
+                </div>
               </div>
 
               {user.govtDepartment && (
@@ -255,6 +339,117 @@ export function PendingApprovalGate() {
                 </span>
               </div>
             </div>
+
+            {/* Inline Edit PEN Form for mistyped PEN while PENDING */}
+            {editingPendingPen && (
+              <form
+                onSubmit={handleResubmitPen}
+                className="w-full mt-4 rounded-2xl bg-blue-50/60 border border-blue-200/80 p-4 flex flex-col gap-3 text-left"
+                noValidate
+              >
+                <div className="flex flex-col">
+                  <label
+                    htmlFor="pending-edit-pen-number"
+                    className="text-[12.5px] font-semibold text-[#1E293B] mb-1"
+                  >
+                    Update 6-Digit PEN Number <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="relative flex items-center">
+                    <Hash
+                      className="w-[15px] h-[15px] absolute left-3 text-[#94A3B8] pointer-events-none"
+                      strokeWidth={1.9}
+                    />
+                    <input
+                      id="pending-edit-pen-number"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      required
+                      placeholder="e.g. 482915"
+                      value={penInput}
+                      onChange={(e) => {
+                        const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
+                        setPenInput(digitsOnly);
+                        if (formError) setFormError(null);
+                      }}
+                      className="auth-input !h-[44px] sm:!h-[42px] pl-9 pr-3 w-full font-mono tracking-wider text-[16px] sm:text-[14px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="pending-edit-govt-department"
+                      className="text-[12.5px] font-semibold text-[#1E293B]"
+                    >
+                      Police Station / Department
+                    </label>
+                    <span className="text-[11px] text-[#94A3B8]">Optional</span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <Building2
+                      className="w-[15px] h-[15px] absolute left-3 text-[#94A3B8] pointer-events-none"
+                      strokeWidth={1.9}
+                    />
+                    <input
+                      id="pending-edit-govt-department"
+                      type="text"
+                      maxLength={200}
+                      placeholder="e.g. Kannur Town Police Station"
+                      value={departmentInput}
+                      onChange={(e) => {
+                        setDepartmentInput(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      className="auth-input !h-[44px] sm:!h-[42px] text-[16px] sm:text-[13.5px] pl-9 pr-3 w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-0.5">
+                  <button
+                    type="submit"
+                    disabled={submittingResubmit || checkingStatus || switchingPublic || signingOut}
+                    className="btn-primary min-h-[44px] !h-auto py-2 sm:flex-1 px-4 inline-flex items-center justify-center gap-2 text-[13px]"
+                  >
+                    {submittingResubmit ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>Saving PEN...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5 shrink-0" />
+                        <span>Save &amp; Update PEN</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingResubmit}
+                    onClick={() => {
+                      setEditingPendingPen(false);
+                      setFormError(null);
+                    }}
+                    className="btn-glass min-h-[44px] !h-auto py-2 px-4 text-[13px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {formError && (
+              <div
+                role="alert"
+                className="w-full mt-4 flex items-start gap-2 rounded-xl bg-red-50 border border-red-200/80 px-3.5 py-2.5 text-[12.5px] text-[#B91C1C] font-medium text-left"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                <span>{formError}</span>
+              </div>
+            )}
 
             {/* Live Check Status Feedback */}
             {statusFeedback && (
@@ -280,12 +475,12 @@ export function PendingApprovalGate() {
             )}
 
             {/* Primary Actions */}
-            <div className="pen-gate-text-reveal pen-gate-delay-3 w-full mt-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="pen-gate-text-reveal pen-gate-delay-3 w-full mt-6 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={handleCheckStatus}
-                disabled={checkingStatus || signingOut}
-                className="btn-primary !h-11 flex-1 px-5 inline-flex items-center justify-center gap-2 text-[13.5px]"
+                disabled={checkingStatus || submittingResubmit || switchingPublic || signingOut}
+                className="btn-primary !h-11 w-full px-5 inline-flex items-center justify-center gap-2 text-[13.5px]"
               >
                 {checkingStatus ? (
                   <>
@@ -300,19 +495,35 @@ export function PendingApprovalGate() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={handleSignOut}
-                disabled={checkingStatus || signingOut}
-                className="btn-glass !h-11 px-5 inline-flex items-center justify-center gap-2 text-[13.5px] text-[#475569] hover:text-[#DC2626] hover:border-red-200"
-              >
-                {signingOut ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LogOut className="w-4 h-4" />
-                )}
-                <span>Sign Out</span>
-              </button>
+              {confirmingSwitchPublic ? (
+                renderSwitchPublicConfirmation()
+              ) : (
+                <div className="w-full flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingSwitchPublic(true)}
+                    disabled={switchingPublic || checkingStatus || submittingResubmit || signingOut}
+                    className="btn-glass min-h-[44px] !h-auto py-2 flex-1 px-4 inline-flex items-center justify-center gap-2 text-[13px] text-[#0F172A]"
+                  >
+                    <Users className="w-4 h-4 text-[#165DF5] shrink-0" />
+                    <span>Switch to General Public</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={signingOut || checkingStatus || submittingResubmit || switchingPublic}
+                    className="btn-glass min-h-[44px] !h-auto py-2 px-4 inline-flex items-center justify-center gap-1.5 text-[13px] text-[#475569] hover:text-[#DC2626] hover:border-red-200"
+                  >
+                    {signingOut ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <LogOut className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -380,7 +591,7 @@ export function PendingApprovalGate() {
                       setPenInput(digitsOnly);
                       if (formError) setFormError(null);
                     }}
-                    className="auth-input !h-[42px] pl-9 pr-3 w-full font-mono tracking-wider !text-[14px]"
+                    className="auth-input !h-[44px] sm:!h-[42px] pl-9 pr-3 w-full font-mono tracking-wider text-[16px] sm:text-[14px]"
                   />
                 </div>
                 <p className="text-[11px] text-[#64748B] mt-1">
@@ -413,7 +624,7 @@ export function PendingApprovalGate() {
                       setDepartmentInput(e.target.value);
                       if (formError) setFormError(null);
                     }}
-                    className="auth-input !h-[42px] !text-[13.5px] pl-9 pr-3 w-full"
+                    className="auth-input !h-[44px] sm:!h-[42px] text-[16px] sm:text-[13.5px] pl-9 pr-3 w-full"
                   />
                 </div>
               </div>
@@ -447,39 +658,36 @@ export function PendingApprovalGate() {
               </button>
             </form>
 
-            <div className="mt-4 pt-4 border-t border-slate-200/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleSwitchToPublic}
-                disabled={switchingPublic || submittingResubmit || signingOut}
-                className="btn-glass !h-10 flex-1 px-4 inline-flex items-center justify-center gap-2 text-[13px] text-[#0F172A]"
-              >
-                {switchingPublic ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Switching...</span>
-                  </>
-                ) : (
-                  <>
-                    <Users className="w-4 h-4 text-[#165DF5]" />
+            <div className="mt-4 pt-4 border-t border-slate-200/80">
+              {confirmingSwitchPublic ? (
+                renderSwitchPublicConfirmation()
+              ) : (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingSwitchPublic(true)}
+                    disabled={switchingPublic || submittingResubmit || signingOut}
+                    className="btn-glass min-h-[44px] !h-auto py-2 flex-1 px-4 inline-flex items-center justify-center gap-2 text-[13px] text-[#0F172A]"
+                  >
+                    <Users className="w-4 h-4 text-[#165DF5] shrink-0" />
                     <span>Continue as General Public</span>
-                  </>
-                )}
-              </button>
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleSignOut}
-                disabled={signingOut || submittingResubmit || switchingPublic}
-                className="btn-glass !h-10 px-4 inline-flex items-center justify-center gap-1.5 text-[13px] text-[#64748B] hover:text-[#DC2626] hover:border-red-200"
-              >
-                {signingOut ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LogOut className="w-4 h-4" />
-                )}
-                <span>Sign Out</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={signingOut || submittingResubmit || switchingPublic}
+                    className="btn-glass min-h-[44px] !h-auto py-2 px-4 inline-flex items-center justify-center gap-1.5 text-[13px] text-[#64748B] hover:text-[#DC2626] hover:border-red-200"
+                  >
+                    {signingOut ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <LogOut className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

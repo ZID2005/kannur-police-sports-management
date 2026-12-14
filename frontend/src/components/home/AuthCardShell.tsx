@@ -152,7 +152,7 @@ export function AuthCardShell({
         <div className="lg:col-span-7 flex flex-col justify-between px-4 py-4 sm:px-7 sm:py-5 md:px-9 md:py-6">
           <div>
             {/* Top Utility Row */}
-            <div className="flex items-center justify-between gap-3 mb-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
               <Link
                 to="/"
                 className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#64748B] hover:text-[#0F172A] transition-colors group"
@@ -245,7 +245,7 @@ export function AuthCardShell({
           </div>
 
           {/* Bottom Mode Switch Footer */}
-          <div className="mt-4 pt-3.5 border-t border-slate-200/80 flex items-center justify-between text-[13px] text-[#64748B]">
+          <div className="mt-4 pt-3.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[13px] text-[#64748B]">
             <span>
               {mode === 'signin'
                 ? t('New to the sports portal?')

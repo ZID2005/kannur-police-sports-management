@@ -38,14 +38,14 @@ export const PROD_RATE_LIMIT_DEFAULTS = {
   auth: 10,
   reset: 5,
   booking: 30,
-  api: 300,
+  api: 600,
 } as const;
 
 export const DEV_RATE_LIMIT_DEFAULTS = {
   auth: 50,
   reset: 25,
   booking: 120,
-  api: 1000,
+  api: 2000,
 } as const;
 
 export type RateLimitTier = keyof typeof PROD_RATE_LIMIT_DEFAULTS;
@@ -111,6 +111,7 @@ const envSchema = z.object({
     }),
   ALLOWED_ORIGIN: z.string().optional(),
   CORS_ALLOWED_ORIGINS: z.string().optional(),
+  CORS_ORIGIN: z.string().optional(),
   BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(10).max(14).default(12),
   // Optional Pluggable SMTP Configuration (zero external dependency when unset)
   SMTP_HOST: z.string().optional(),
@@ -196,13 +197,28 @@ export function parseTrustProxy(value?: string): boolean | number | string {
   return raw;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized === '127.0.0.1' ||
+    normalized.startsWith('127.') ||
+    normalized === '0.0.0.0' ||
+    normalized === '::1' ||
+    normalized === '0:0:0:0:0:0:0:1'
+  );
+}
+
 /**
- * Parses an explicit CORS origin allowlist from `CORS_ALLOWED_ORIGINS` (comma-separated).
+ * Parses an explicit CORS origin allowlist from `CORS_ALLOWED_ORIGINS` (or `CORS_ORIGIN` alias).
  * Never permits wildcard `*` when credentials are enabled.
  * Falls back safely to local development origins only in non-production environments.
  */
 export function parseCorsAllowedOrigins(rawEnv: NodeJS.ProcessEnv = process.env): string[] {
-  const configuredList = (rawEnv.CORS_ALLOWED_ORIGINS ?? '')
+  const rawList =
+    (rawEnv.CORS_ALLOWED_ORIGINS ?? '').trim() || (rawEnv.CORS_ORIGIN ?? '').trim();
+  const configuredList = rawList
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter((origin) => origin.length > 0 && origin !== '*' && !origin.includes('*'));
@@ -277,8 +293,9 @@ export function validateProductionEnv(rawEnv: NodeJS.ProcessEnv = process.env): 
     errors.push('DATABASE_URL must be a valid PostgreSQL connection URI in production.');
   }
 
-  // 3. CORS_ALLOWED_ORIGINS validation (no empty list, no wildcard '*')
-  const rawCors = (rawEnv.CORS_ALLOWED_ORIGINS ?? '').trim();
+  // 3. CORS_ALLOWED_ORIGINS / CORS_ORIGIN validation (no empty list, no wildcard '*', no loopback hosts)
+  const rawCors =
+    (rawEnv.CORS_ALLOWED_ORIGINS ?? '').trim() || (rawEnv.CORS_ORIGIN ?? '').trim();
   const rawCorsEntries = rawCors
     .split(',')
     .map((o) => o.trim())
@@ -293,10 +310,45 @@ export function validateProductionEnv(rawEnv: NodeJS.ProcessEnv = process.env): 
       "CORS_ALLOWED_ORIGINS must not contain wildcard '*' in production when credentials are enabled."
     );
   } else {
-    const invalidOrigins = rawCorsEntries.filter((entry) => !/^https?:\/\/[^/\s]+$/i.test(entry));
+    const invalidOrigins: string[] = [];
+    const loopbackOrigins: string[] = [];
+
+    for (const entry of rawCorsEntries) {
+      const normalized = entry.replace(/\/+$/, '');
+      if (!/^https?:\/\/[^/\s]+$/i.test(normalized)) {
+        invalidOrigins.push(entry);
+        continue;
+      }
+      try {
+        const parsed = new URL(normalized);
+        if (
+          (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+          !parsed.hostname ||
+          parsed.username ||
+          parsed.password ||
+          parsed.pathname !== '/' ||
+          parsed.search ||
+          parsed.hash
+        ) {
+          invalidOrigins.push(entry);
+          continue;
+        }
+        if (isLoopbackHostname(parsed.hostname)) {
+          loopbackOrigins.push(entry);
+        }
+      } catch {
+        invalidOrigins.push(entry);
+      }
+    }
+
     if (invalidOrigins.length > 0) {
       errors.push(
         `CORS_ALLOWED_ORIGINS contains invalid origin(s): ${invalidOrigins.join(', ')}. Use full http(s)://host[:port] values.`
+      );
+    }
+    if (loopbackOrigins.length > 0) {
+      errors.push(
+        `CORS_ALLOWED_ORIGINS must not contain loopback/localhost origin(s) in production: ${loopbackOrigins.join(', ')}.`
       );
     }
   }

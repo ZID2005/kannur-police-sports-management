@@ -32,6 +32,8 @@ export interface LanyardProps {
   breeze?: number;
   interactive?: boolean;
   intro?: boolean;
+  flipTrigger?: number;
+  onWebglFallbackChange?: (isFallback: boolean) => void;
   onReady?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -145,7 +147,7 @@ const RING_RADIUS = 0.095;
 const RING_TUBE = 0.0135;
 const EYELET_RADIUS = 0.036;
 const CLAMP_BODY = 0.15;
-const FACE_WIDTH = 896;
+const FACE_WIDTH = 1024;
 
 const FINISHES: Record<
   LanyardFinish,
@@ -899,6 +901,8 @@ const Lanyard = ({
   breeze = 0.5,
   interactive = true,
   intro = true,
+  flipTrigger,
+  onWebglFallbackChange,
   onReady,
   className = '',
   style
@@ -906,6 +910,10 @@ const Lanyard = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onReadyRef = useRef<(() => void) | undefined>(onReady);
   onReadyRef.current = onReady;
+  const onWebglFallbackChangeRef = useRef<((isFallback: boolean) => void) | undefined>(onWebglFallbackChange);
+  onWebglFallbackChangeRef.current = onWebglFallbackChange;
+  const flipCardRef = useRef<(() => void) | null>(null);
+  const prevFlipTriggerRef = useRef(flipTrigger ?? 0);
   const settingsRef = useRef<ResolvedSettings>({
     frontImage,
     backImage,
@@ -957,17 +965,62 @@ const Lanyard = ({
 
   useEffect(() => {
     applyRef.current?.();
-  });
+  }, [
+    frontImage,
+    backImage,
+    imageFit,
+    cardColor,
+    orientation,
+    finish,
+    cornerRadius,
+    size,
+    anchor,
+    strapLength,
+    strapImage,
+    strapColor,
+    strapWidth,
+    metal,
+    gravity,
+    damping,
+    elasticity,
+    breeze,
+    interactive,
+    intro
+  ]);
+
+  useEffect(() => {
+    if (flipTrigger === undefined || flipTrigger === prevFlipTriggerRef.current) return;
+    prevFlipTriggerRef.current = flipTrigger;
+    if (webglFailed) {
+      setFallbackSide(prev => (prev === 'front' ? 'back' : 'front'));
+    } else {
+      flipCardRef.current?.();
+    }
+  }, [flipTrigger, webglFailed]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
 
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const motionMq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const reducedMotionRef = { current: motionMq?.matches ?? false };
+    const onMotionChange = (event: MediaQueryListEvent) => {
+      reducedMotionRef.current = event.matches;
+    };
+    motionMq?.addEventListener?.('change', onMotionChange);
+
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: isCoarsePointer ? 'default' : 'high-performance'
+      });
     } catch {
+      motionMq?.removeEventListener?.('change', onMotionChange);
       setWebglFailed(true);
+      onWebglFallbackChangeRef.current?.(true);
       onReadyRef.current?.();
       return undefined;
     }
@@ -982,7 +1035,18 @@ const Lanyard = ({
 
     const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const scene = new THREE.Scene();
-    const environment = buildEnvironment(renderer);
+    let environment: ReturnType<typeof buildEnvironment>;
+    try {
+      environment = buildEnvironment(renderer);
+    } catch {
+      motionMq?.removeEventListener?.('change', onMotionChange);
+      renderer.dispose();
+      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      setWebglFailed(true);
+      onWebglFallbackChangeRef.current?.(true);
+      onReadyRef.current?.();
+      return undefined;
+    }
     scene.environment = environment.texture;
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
     const ambientLight = new THREE.AmbientLight(0xffffff, 2.5);
@@ -1099,17 +1163,25 @@ const Lanyard = ({
     let ready = false;
     let placed = false;
     let hovering = false;
-    let press: { x: number; y: number; time: number; point: THREE.Vector3 } | null = null;
+    let contextLost = false;
+    let press: { x: number; y: number; time: number; point: THREE.Vector3; pointerType: string } | null = null;
+    let pendingTouch: {
+      pointerId: number;
+      x: number;
+      y: number;
+      time: number;
+      point: THREE.Vector3;
+      reach: number;
+    } | null = null;
     let imageToken = 0;
     let revealRaf = 0;
-    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
     const markReady = () => {
       if (ready || !alive) return;
       ready = true;
       const s = settingsRef.current;
       if (!placed) {
-        placeHanging(sim, layout, s.intro && !reducedMotion);
+        placeHanging(sim, layout, s.intro && !reducedMotionRef.current);
         placed = true;
       }
       render();
@@ -1207,7 +1279,7 @@ const Lanyard = ({
       if (framingKey !== applied.framingKey) {
         frameView();
         if (ready && !placed) {
-          placeHanging(sim, layout, s.intro && !reducedMotion);
+          placeHanging(sim, layout, s.intro && !reducedMotionRef.current);
           placed = true;
         } else if (placed && layoutKey !== applied.layoutKey) {
           placeHanging(sim, layout, false);
@@ -1353,6 +1425,7 @@ const Lanyard = ({
     };
 
     const render = () => {
+      if (contextLost) return;
       cardGroup.position.copy(sim.body.position);
       cardGroup.quaternion.copy(sim.body.quaternion);
       updateBand();
@@ -1382,13 +1455,13 @@ const Lanyard = ({
         twistDamping: 3,
         grip: 40,
         gripDamping: 6,
-        breeze: reducedMotion ? 0 : clamp(s.breeze, 0, 1)
+        breeze: reducedMotionRef.current || isCoarsePointer ? 0 : clamp(s.breeze, 0, 1)
       };
     };
 
     const tick = (now: number) => {
       raf = 0;
-      if (!alive) return;
+      if (!alive || contextLost) return;
       const dt = Math.min(1 / 30, Math.max(1 / 240, (now - last) / 1000));
       last = now;
       time += dt;
@@ -1401,11 +1474,11 @@ const Lanyard = ({
       }
       render();
       const resting = sim.calm > 1.2 && !sim.grab && current.breeze === 0;
-      if (visible && !resting) raf = requestAnimationFrame(tick);
+      if (visible && !resting && !contextLost) raf = requestAnimationFrame(tick);
     };
 
     const start = () => {
-      if (raf || !visible || !alive || !ready) return;
+      if (raf || !visible || !alive || !ready || contextLost) return;
       sim.calm = 0;
       last = performance.now();
       raf = requestAnimationFrame(tick);
@@ -1435,6 +1508,17 @@ const Lanyard = ({
 
     const flip = (point: THREE.Vector3) => {
       const body = sim.body;
+      if (reducedMotionRef.current) {
+        sim.turn = sim.turn === 0 ? Math.PI : 0;
+        sim.twist = sim.turn;
+        sim.twistRaw = sim.turn;
+        body.quaternion.setFromAxisAngle(scratch.a.set(0, 1, 0), sim.turn);
+        body.previousQuaternion.copy(body.quaternion);
+        body.angular.set(0, 0, 0);
+        sim.calm = 0;
+        render();
+        return;
+      }
       const up = scratch.a.set(0, 1, 0).applyQuaternion(body.quaternion);
       let direction = sim.turn > 0 ? -1 : 1;
       if (sim.turn === 0) {
@@ -1445,11 +1529,29 @@ const Lanyard = ({
       body.angular.addScaledVector(up, FLIP_SPIN * direction);
     };
 
+    flipCardRef.current = () => {
+      flip(sim.body.position);
+      if (!reducedMotionRef.current) {
+        start();
+      }
+    };
+
     const onPointerDown = (event: PointerEvent) => {
       if (!settingsRef.current.interactive || event.button > 0) return;
       toPointer(event);
       const hit = pickCard();
       if (!hit) return;
+      if (event.pointerType === 'touch') {
+        pendingTouch = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          time: performance.now(),
+          point: hit.point.clone(),
+          reach: hit.distance
+        };
+        return;
+      }
       sim.grab = {
         local: hit.point.clone().sub(sim.body.position).applyQuaternion(sim.body.quaternion.clone().invert()),
         rotation: sim.body.quaternion.clone(),
@@ -1457,7 +1559,13 @@ const Lanyard = ({
         from: hit.point.clone(),
         target: hit.point.clone()
       };
-      press = { x: event.clientX, y: event.clientY, time: performance.now(), point: hit.point.clone() };
+      press = {
+        x: event.clientX,
+        y: event.clientY,
+        time: performance.now(),
+        point: hit.point.clone(),
+        pointerType: event.pointerType
+      };
       canvas.setPointerCapture?.(event.pointerId);
       setCursor('grabbing');
       event.preventDefault();
@@ -1470,9 +1578,44 @@ const Lanyard = ({
 
     const onPointerMove = (event: PointerEvent) => {
       if (!settingsRef.current.interactive) return;
+      if (pendingTouch && event.pointerType === 'touch' && event.pointerId === pendingTouch.pointerId) {
+        const dx = event.clientX - pendingTouch.x;
+        const dy = event.clientY - pendingTouch.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 10) return;
+        if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+          pendingTouch = null;
+          return;
+        }
+        sim.grab = {
+          local: pendingTouch.point
+            .clone()
+            .sub(sim.body.position)
+            .applyQuaternion(sim.body.quaternion.clone().invert()),
+          rotation: sim.body.quaternion.clone(),
+          reach: pendingTouch.reach,
+          from: pendingTouch.point.clone(),
+          target: pendingTouch.point.clone()
+        };
+        press = {
+          x: pendingTouch.x,
+          y: pendingTouch.y,
+          time: pendingTouch.time,
+          point: pendingTouch.point.clone(),
+          pointerType: 'touch'
+        };
+        pendingTouch = null;
+        canvas.setPointerCapture?.(event.pointerId);
+        toPointer(event);
+        if (Math.hypot(dx, dy) > 14) press = null;
+        raycaster.ray.at(sim.grab.reach, sim.grab.target);
+        start();
+        return;
+      }
       if (sim.grab) {
         toPointer(event);
-        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6) press = null;
+        const tapSlop = event.pointerType === 'touch' ? 14 : 6;
+        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > tapSlop) press = null;
         raycaster.ray.at(sim.grab.reach, sim.grab.target);
         start();
         return;
@@ -1494,19 +1637,54 @@ const Lanyard = ({
     };
 
     const onPointerUp = (event: PointerEvent) => {
+      if (pendingTouch && event.pointerId === pendingTouch.pointerId) {
+        const isTap =
+          event.type === 'pointerup' &&
+          Math.hypot(event.clientX - pendingTouch.x, event.clientY - pendingTouch.y) <= 14 &&
+          performance.now() - pendingTouch.time < 450;
+        const tapPoint = pendingTouch.point;
+        pendingTouch = null;
+        if (isTap) {
+          flip(tapPoint);
+          if (!reducedMotionRef.current) start();
+        }
+        return;
+      }
       if (!sim.grab) return;
       sim.grab = null;
-      if (press && event.type === 'pointerup' && performance.now() - press.time < 450) flip(press.point);
+      const tapSlop = event.pointerType === 'touch' ? 14 : 6;
+      const isTap =
+        press &&
+        event.type === 'pointerup' &&
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) <= tapSlop &&
+        performance.now() - press.time < 450;
+      if (isTap && press) {
+        flip(press.point);
+        if (!reducedMotionRef.current) start();
+      } else {
+        start();
+      }
       press = null;
       canvas.releasePointerCapture?.(event.pointerId);
       setCursor(hovering && event.pointerType !== 'touch' ? 'grab' : '');
-      start();
     };
 
-    const onTouchStart = (event: TouchEvent) => {
-      if (!settingsRef.current.interactive || event.touches.length !== 1) return;
-      toPointer(event.touches[0]);
-      if (pickCard()) event.preventDefault();
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      cancelAnimationFrame(raf);
+      raf = 0;
+      setWebglFailed(true);
+      onWebglFallbackChangeRef.current?.(true);
+    };
+
+    const onContextRestored = () => {
+      contextLost = false;
+      setWebglFailed(false);
+      onWebglFallbackChangeRef.current?.(false);
+      apply();
+      render();
+      start();
     };
 
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -1514,9 +1692,11 @@ const Lanyard = ({
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('lostpointercapture', onPointerUp);
-    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
 
     const resize = () => {
+      if (!alive || contextLost || container.clientWidth === 0 || container.clientHeight === 0) return;
       view.width = Math.max(1, container.clientWidth);
       view.height = Math.max(1, container.clientHeight);
       renderer.setPixelRatio(Math.min(Math.max(window.devicePixelRatio || 1, 1.25), 1.5));
@@ -1542,9 +1722,11 @@ const Lanyard = ({
 
     return () => {
       alive = false;
+      flipCardRef.current = null;
       cancelAnimationFrame(raf);
       cancelAnimationFrame(revealRaf);
       applyRef.current = null;
+      motionMq?.removeEventListener?.('change', onMotionChange);
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
@@ -1553,7 +1735,8 @@ const Lanyard = ({
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('lostpointercapture', onPointerUp);
-      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       [bodyMesh, frontMesh, backMesh, ring, clampMesh, eyelet, band].forEach(mesh => mesh.geometry?.dispose());
       [frontMaterial, backMaterial, edgeMaterial, metalMaterial, bandMaterial].forEach(material => material.dispose());
       [frontTexture, backTexture, strapTexture, weave].forEach(texture => texture.dispose());
@@ -1563,36 +1746,38 @@ const Lanyard = ({
     };
   }, []);
 
-  if (webglFailed) {
-    const fallbackSrc = fallbackSide === 'back' && backImage ? backImage : frontImage;
-    return (
-      <div
-        className={`lanyard flex flex-col items-center justify-center p-4 ${className}`.trim()}
-        style={style}
-      >
-        {fallbackSrc ? (
-          <button
-            type="button"
-            onClick={() => setFallbackSide(prev => (prev === 'front' ? 'back' : 'front'))}
-            aria-label="Flip 2D Member ID Card"
-            className="group relative max-h-[520px] h-[72%] aspect-[1024/1440] rounded-[24px] overflow-hidden shadow-[0_24px_60px_-14px_rgba(15,23,42,0.28)] border border-slate-200/90 bg-white transition-transform duration-300 hover:scale-[1.01] focus:outline-none"
-          >
-            <img
-              src={fallbackSrc}
-              alt={fallbackSide === 'front' ? 'Official Member ID Card Front' : 'Official Member ID Card Back'}
-              className="w-full h-full object-cover block"
-            />
-          </button>
-        ) : (
-          <div className="rounded-2xl bg-white/90 border border-slate-200 px-5 py-4 text-sm text-slate-600">
-            Preparing Member ID Card preview...
-          </div>
-        )}
-      </div>
-    );
-  }
+  const fallbackSrc = fallbackSide === 'back' && backImage ? backImage : frontImage;
 
-  return <div ref={containerRef} className={`lanyard ${className}`.trim()} style={style} />;
+  return (
+    <div className={`lanyard ${className}`.trim()} style={style}>
+      <div
+        ref={containerRef}
+        className={webglFailed ? 'hidden' : 'w-full h-full'}
+      />
+      {webglFailed && (
+        <div className="flex h-full w-full flex-col items-center justify-center p-4">
+          {fallbackSrc ? (
+            <button
+              type="button"
+              onClick={() => setFallbackSide(prev => (prev === 'front' ? 'back' : 'front'))}
+              aria-label="Flip 2D Member ID Card"
+              className="group relative max-h-[520px] h-[72%] aspect-[1024/1440] rounded-[24px] overflow-hidden shadow-[0_24px_60px_-14px_rgba(15,23,42,0.28)] border border-slate-200/90 bg-white transition-transform duration-300 hover:scale-[1.01] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#165DF5] focus-visible:ring-offset-2"
+            >
+              <img
+                src={fallbackSrc}
+                alt={fallbackSide === 'front' ? 'Official Member ID Card Front' : 'Official Member ID Card Back'}
+                className="w-full h-full object-cover block"
+              />
+            </button>
+          ) : (
+            <div className="rounded-2xl bg-white/90 border border-slate-200 px-5 py-4 text-sm text-slate-600">
+              Preparing Member ID Card preview...
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export default Lanyard;

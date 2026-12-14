@@ -36,10 +36,10 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
         {/* Status Eyebrow Pill */}
         <div
           style={{ animationDelay: '40ms' }}
-          className="animate-fade-rise inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/80 backdrop-blur-xl border border-white/95 shadow-[0_6px_20px_-6px_rgba(31,111,255,0.16)] mb-5"
+          className="animate-fade-rise inline-flex items-center gap-2 px-3.5 py-1.5 rounded-2xl sm:rounded-full bg-white/80 backdrop-blur-md md:backdrop-blur-xl border border-white/95 shadow-[0_6px_20px_-6px_rgba(31,111,255,0.16)] mb-5"
         >
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#1F6FFF] opacity-70" />
+          <span className="relative flex h-2 w-2 shrink-0">
+            <span className="animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full bg-[#1F6FFF] opacity-70" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-[#1F6FFF]" />
           </span>
           <span className="text-[12px] md:text-[12.5px] font-semibold text-[#1E3A5F] tracking-[0.01em]">
@@ -48,7 +48,7 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
         </div>
 
         {/* Masked Kinetic Headline */}
-        <h1 className="font-display text-[34px] sm:text-[42px] md:text-[52px] lg:text-[44px] xl:text-[52px] font-extrabold text-[#111418] tracking-[-0.03em] leading-[1.12]">
+        <h1 className="font-display text-[clamp(1.75rem,7.2vw,2.25rem)] sm:text-[42px] md:text-[52px] lg:text-[44px] xl:text-[52px] font-extrabold text-[#111418] tracking-[-0.03em] leading-[1.12]">
           <span className="block">
             <span className="text-reveal-mask">
               <span className="animate-text-reveal" style={{ animationDelay: '90ms' }}>
@@ -67,7 +67,7 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
             <span className="hidden sm:inline" aria-hidden="true">
               {'\u00A0'}
             </span>
-            <span className="block sm:inline">
+            <span className="block sm:inline-block min-h-[1.22em] whitespace-nowrap align-baseline">
               <FlipFadeText
                 inline
                 words={ROTATING_VENUES}
@@ -122,11 +122,9 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
       {/* Right 5 Columns: Structured Portal Snapshot Glass Card */}
       <div style={{ animationDelay: '220ms' }} className="lg:col-span-5 animate-fade-rise">
         <div
-          className="rounded-[28px] md:rounded-[32px] p-5 md:p-6 border border-white/90 shadow-[0_22px_50px_-18px_rgba(31,111,255,0.14)] relative overflow-hidden"
+          className="rounded-[28px] md:rounded-[32px] p-5 md:p-6 border border-white/90 shadow-[0_22px_50px_-18px_rgba(31,111,255,0.14)] relative overflow-hidden backdrop-blur-md md:backdrop-blur-2xl"
           style={{
             background: 'rgba(255, 255, 255, 0.72)',
-            backdropFilter: 'blur(36px)',
-            WebkitBackdropFilter: 'blur(36px)',
           }}
         >
           <div
@@ -135,9 +133,9 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
           />
 
           {/* Header strip inside card */}
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-black/[0.05]">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-black/[0.05]">
             <div className="flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-[#1F6FFF]/10 text-[#1F6FFF] flex items-center justify-center">
+              <span className="w-8 h-8 rounded-xl bg-[#1F6FFF]/10 text-[#1F6FFF] flex items-center justify-center shrink-0">
                 <Sparkles className="w-4 h-4" />
               </span>
               <div>
@@ -151,7 +149,7 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 text-[11.5px] font-semibold whitespace-nowrap">
               <Clock className="w-3.5 h-3.5" />
-              {t('5 AM – 10 PM')}
+              {t('5 AM – 12 AM (Turf)')}
             </span>
           </div>
 
@@ -180,7 +178,7 @@ export function GuestHomeHero({ venueCount }: GuestHomeHeroProps) {
                   {t('Immediate Member Access')}
                 </p>
                 <p className="text-[12.5px] text-[#6B7280] leading-relaxed mt-0.5">
-                  {t('Active immediately after signup with transparent Public & Govt/Police tariffs.')}
+                  {t('Citizen accounts activate immediately; Govt / Police PEN concessions unlock after quick Admin verification.')}
                 </p>
               </div>
             </div>

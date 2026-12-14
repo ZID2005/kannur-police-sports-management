@@ -9,7 +9,7 @@ export class FacilitiesController {
    */
   static async listFacilities(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const facilities = await FacilitiesService.listFacilities(req.user?.role);
+      const facilities = await FacilitiesService.listFacilities(req.user);
 
       res.status(200).json({
         success: true,

@@ -1,21 +1,31 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, ReceiptText, XCircle } from 'lucide-react';
 import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  ReceiptText,
+  XCircle,
+} from 'lucide-react';
+import {
+  ApiError,
   bookingsApi,
   paymentsApi,
   type ApiPaymentRecord,
   type ApiSlotBooking,
+  type AuthUser,
   type BackendCourtPartition,
 } from '@/api/client';
 import { BookingReceiptCard } from '@/components/bookings/BookingReceiptCard';
 import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { useAuth } from '@/context/AuthContext';
 import { useFeatures } from '@/context/FeaturesContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { LATEST_BOOKING_RECEIPT_KEY } from '@/pages/public/BookingsPage';
 import type { BookingReceiptData } from '@/types/bookings';
 import { resolveEffectiveTotalPaid } from '@/utils/gstCalc';
+import { formatIstDate } from '@/utils/istDate';
+import { LATEST_BOOKING_RECEIPT_KEY, isVerifiedGovtUser } from '@/utils/userAccess';
 import '@/styles/bookings.css';
 
 function formatTime12h(hhmm: string): string {
@@ -28,15 +38,16 @@ function formatTime12h(hhmm: string): string {
 }
 
 function formatDateLabel(dateStr: string): string {
-  const dt = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return dateStr;
-  return dt.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    },
+    dateStr,
+  );
 }
 
 function formatCourtMode(
@@ -56,13 +67,24 @@ function formatCourtMode(
 function buildReceiptFromBooking(
   booking: ApiSlotBooking,
   payment: ApiPaymentRecord | undefined,
-  memberName: string,
-  memberUsername: string | undefined,
-  userRole: string | undefined,
+  memberUser: AuthUser,
 ): BookingReceiptData {
   const userCategory: 'PUBLIC' | 'GOVT_PERSONNEL' =
     booking.user_category ??
-    (userRole === 'GOVT_PERSONNEL' ? 'GOVT_PERSONNEL' : 'PUBLIC');
+    (isVerifiedGovtUser(memberUser) ? 'GOVT_PERSONNEL' : 'PUBLIC');
+  const paymentStatus = booking.receipt?.status ?? payment?.status ?? null;
+  const hasSettledPayment =
+    paymentStatus === 'SETTLED' ||
+    paymentStatus === 'REFUNDED' ||
+    booking.status === 'CONFIRMED' ||
+    booking.status === 'REFUNDED';
+  const isHoldExpired = Boolean(
+    booking.holdExpiresAt &&
+      !hasSettledPayment &&
+      (booking.status === 'CANCELLED' ||
+        (booking.status === 'PENDING_PAYMENT' &&
+          Date.parse(booking.holdExpiresAt) <= Date.now())),
+  );
 
   const totalNum = Number(payment?.total_amount ?? booking.total_amount ?? 0);
   const fallbackTaxable = Number(
@@ -102,10 +124,15 @@ function buildReceiptFromBooking(
       : 'Evening Session';
 
   return {
+    ownerUserId: memberUser.id,
     bookingId: booking.id,
     bookingReference: booking.booking_code,
     receiptNo: booking.receipt?.receipt_no ?? payment?.receipt_no ?? null,
     status: booking.status,
+    paymentStatus,
+    hasSettledPayment,
+    isHoldExpired,
+    holdExpiresAt: booking.holdExpiresAt ?? null,
     venueName: isTrackCheckIn
       ? 'Kannur City Police 8-Lane Synthetic Athletic Track'
       : (booking.facility?.name ?? 'Kannur City Police Sports Facility'),
@@ -125,10 +152,12 @@ function buildReceiptFromBooking(
     durationHours: booking.duration_hours,
     pricingTierLabel: isTrackCheckIn ? 'Track Pass Visit' : (booking.pricing_tier_label ?? null),
     gstMode: booking.receipt?.gst_mode ?? payment?.gst_mode ?? booking.gst_mode ?? 'EXCLUSIVE',
-    memberName,
-    memberUsername,
+    memberName: memberUser.full_name,
+    memberUsername: memberUser.username,
     userCategory,
-    paymentMode: booking.receipt?.payment_mode ?? payment?.payment_mode ?? null,
+    paymentMode: hasSettledPayment
+      ? (booking.receipt?.payment_mode ?? payment?.payment_mode ?? null)
+      : null,
     paidAt: booking.receipt?.paid_at ?? payment?.created_at ?? booking.created_at,
     gatewayProvider:
       booking.receipt?.gatewayProvider ?? payment?.gatewayProvider ?? null,
@@ -149,7 +178,7 @@ function buildReceiptFromBooking(
 export default function BookingTicketPage() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { bookingRefundsEnabled } = useFeatures();
   const { t } = useLanguage();
 
@@ -169,10 +198,18 @@ export default function BookingTicketPage() {
     return null;
   });
   const [loading, setLoading] = useState<boolean>(!receipt);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (stateReceipt && (!codeParam || stateReceipt.bookingReference === codeParam)) {
+    const stateOwnerMatches =
+      !stateReceipt?.ownerUserId || !user?.id || stateReceipt.ownerUserId === user.id;
+    if (
+      stateReceipt &&
+      stateOwnerMatches &&
+      (!codeParam || stateReceipt.bookingReference === codeParam)
+    ) {
       setReceipt({
         ...stateReceipt,
         pricingBreakdown: {
@@ -180,15 +217,24 @@ export default function BookingTicketPage() {
           final_total_paid: resolveEffectiveTotalPaid(stateReceipt.pricingBreakdown),
         },
       });
+      setLoadError(null);
       setLoading(false);
       return;
     }
+
+    if (authLoading) return;
 
     try {
       const storedRaw = window.sessionStorage.getItem(LATEST_BOOKING_RECEIPT_KEY);
       if (storedRaw) {
         const parsed = JSON.parse(storedRaw) as BookingReceiptData;
-        if (parsed?.bookingReference && (!codeParam || parsed.bookingReference === codeParam)) {
+        const matchesOwner = Boolean(user?.id) && parsed?.ownerUserId === user?.id;
+        if (!matchesOwner) {
+          window.sessionStorage.removeItem(LATEST_BOOKING_RECEIPT_KEY);
+        } else if (
+          parsed?.bookingReference &&
+          (!codeParam || parsed.bookingReference === codeParam)
+        ) {
           setReceipt({
             ...parsed,
             pricingBreakdown: {
@@ -210,11 +256,9 @@ export default function BookingTicketPage() {
 
     let active = true;
     setLoading(true);
+    setLoadError(null);
 
-    Promise.all([
-      bookingsApi.getMy().catch(() => ({ bookings: [] as ApiSlotBooking[] })),
-      paymentsApi.getMy().catch(() => ({ payments: [] as ApiPaymentRecord[] })),
-    ])
+    Promise.all([bookingsApi.getMy(), paymentsApi.getMy()])
       .then(([bookRes, payRes]) => {
         if (!active) return;
         const target = codeParam
@@ -234,14 +278,14 @@ export default function BookingTicketPage() {
           matchingPayments.find((p) => Boolean(p.gatewayRefundId) || Boolean(p.gatewayPaymentId)) ??
           matchingPayments[0];
 
-        setReceipt(
-          buildReceiptFromBooking(
-            target,
-            matchingPayment,
-            user.full_name,
-            user.username,
-            user.role,
-          ),
+        setReceipt(buildReceiptFromBooking(target, matchingPayment, user));
+      })
+      .catch((error) => {
+        if (!active) return;
+        setLoadError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load booking receipt details right now.',
         );
       })
       .finally(() => {
@@ -251,7 +295,7 @@ export default function BookingTicketPage() {
     return () => {
       active = false;
     };
-  }, [stateReceipt, codeParam, user]);
+  }, [stateReceipt, codeParam, user, authLoading, reloadNonce]);
 
   const handleActionToast = (message: string) => {
     setToastMessage(message);
@@ -284,7 +328,11 @@ export default function BookingTicketPage() {
         {/* Confirmation Header Banner (hidden when printing so receipt sheet prints cleanly) */}
         {receipt && (
           <div className="print:hidden text-center flex flex-col items-center max-w-2xl mx-auto">
-            {receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED' ? (
+            {receipt.isHoldExpired ? (
+              <span className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-700 flex items-center justify-center mb-2.5">
+                <Clock className="w-6 h-6" strokeWidth={2.2} />
+              </span>
+            ) : receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED' ? (
               <span className="w-11 h-11 rounded-2xl bg-rose-500/15 text-rose-600 flex items-center justify-center mb-2.5">
                 <XCircle className="w-6 h-6" strokeWidth={2.2} />
               </span>
@@ -294,27 +342,41 @@ export default function BookingTicketPage() {
               </span>
             )}
             <h1 className="font-display text-[26px] sm:text-[31px] font-extrabold text-[#0F172A] tracking-[-0.03em] leading-tight">
-              {receipt.status === 'CONFIRMED'
-                ? t('Booking Confirmed')
-                : receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED'
-                  ? t('Booking Cancelled')
-                  : t('Booking Summary & Receipt')}
+              {receipt.isHoldExpired
+                ? t('Booking Hold Expired')
+                : receipt.status === 'CONFIRMED'
+                  ? t('Booking Confirmed')
+                  : receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED'
+                    ? t('Booking Cancelled')
+                    : t('Booking Summary & Receipt')}
             </h1>
             <p className="text-[14px] text-[#475569] mt-1">
-              {receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED'
-                ? bookingRefundsEnabled
-                  ? t('Your cancellation summary and refund reference details are shown below.')
-                  : t('Your cancellation summary details are shown below.')
-                : t('Your slot reservation and official GST fee receipt are ready below.')}
+              {receipt.isHoldExpired
+                ? t('The 10-minute payment hold elapsed before checkout completed. No charges were collected.')
+                : receipt.status === 'CANCELLED' || receipt.status === 'REFUNDED'
+                  ? bookingRefundsEnabled
+                    ? t('Your cancellation summary and refund reference details are shown below.')
+                    : t('Your cancellation summary details are shown below.')
+                  : t('Your slot reservation and official GST fee receipt are ready below.')}
             </p>
           </div>
         )}
 
         {/* Receipt Content or Loading/Empty State */}
-        {loading ? (
+        {loading || (authLoading && !receipt) ? (
           <PageLoader
             kind="wave"
             caption={t('Loading booking receipt...')}
+          />
+        ) : loadError && !receipt ? (
+          <PortalErrorState
+            variant="card"
+            tone="error"
+            className="max-w-lg mx-auto w-full"
+            title={t('Unable to Load Receipt')}
+            description={loadError}
+            onRetry={() => setReloadNonce((n) => n + 1)}
+            retryLabel={t('Try Again')}
           />
         ) : receipt ? (
           <BookingReceiptCard

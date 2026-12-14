@@ -16,6 +16,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  ApiError,
   membershipsApi,
   paymentsApi,
   type ApiMembership,
@@ -24,24 +25,30 @@ import {
   type ApiSettlePaymentResponse,
 } from '@/api/client';
 import { PageLoader } from '@/components/ui/PageLoader';
+import { PortalErrorState } from '@/components/ui/PortalErrorState';
 import { GatewayReferenceStrip } from '@/components/payments/RefundStatusBadge';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { ACTIVATED_PASS_STORAGE_KEY } from '@/pages/public/membership/MembershipPage';
+import { formatIstDate } from '@/utils/istDate';
 import { prefetchUserMemberships } from '@/utils/idCardCache';
 import { formatFyGstCaption } from '@/utils/gstCalc';
+import {
+  ACTIVATED_PASS_STORAGE_KEY,
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '@/utils/userAccess';
 import '@/styles/bookings.css';
 
 function formatPassDate(dateStr?: string | null): string {
-  if (!dateStr) return '—';
-  const d = new Date(`${dateStr.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  return formatIstDate(
+    dateStr,
+    {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    },
+    '—',
+  );
 }
 
 function formatInr(amount?: string | number | null): string {
@@ -61,12 +68,14 @@ export default function MembershipPassPage() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const requestedReceiptNo = searchParams.get('receipt')?.trim() || null;
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { t } = useLanguage();
 
   const [liveMembership, setLiveMembership] = useState<ApiMembership | null>(null);
   const [livePayment, setLivePayment] = useState<ApiPaymentRecord | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -78,16 +87,24 @@ export default function MembershipPassPage() {
     ) {
       setLiveMembership(stateSettled.membership);
       setLivePayment(stateSettled.payment);
+      setLoadError(null);
       setLoading(false);
       return;
     }
+
+    if (authLoading) return;
 
     if (!requestedReceiptNo) {
       try {
         const storedRaw = window.sessionStorage.getItem(ACTIVATED_PASS_STORAGE_KEY);
         if (storedRaw) {
-          const parsed = JSON.parse(storedRaw) as ApiSettlePaymentResponse;
-          if (parsed.membership) {
+          const parsed = JSON.parse(storedRaw) as ApiSettlePaymentResponse & {
+            ownerUserId?: string;
+          };
+          const matchesOwner = Boolean(user?.id) && parsed?.ownerUserId === user?.id;
+          if (!matchesOwner) {
+            window.sessionStorage.removeItem(ACTIVATED_PASS_STORAGE_KEY);
+          } else if (parsed.membership) {
             setLiveMembership(parsed.membership);
             setLivePayment(parsed.payment);
             setLoading(false);
@@ -104,13 +121,12 @@ export default function MembershipPassPage() {
     }
 
     let active = true;
-    Promise.all([
-      membershipsApi.getMy().catch(() => ({ memberships: [] as ApiMembership[] })),
-      paymentsApi.getMy().catch(() => ({ payments: [] as ApiPaymentRecord[] })),
-    ])
+    setLoadError(null);
+    Promise.all([membershipsApi.getMy(), paymentsApi.getMy()])
       .then(([memRes, payRes]) => {
         if (!active) return;
         const activePass =
+          memRes.memberships.find((m) => isTrackPassEffectivelyActive(m)) ??
           memRes.memberships.find((m) => m.status === 'ACTIVE') ??
           memRes.memberships[0] ??
           null;
@@ -119,10 +135,10 @@ export default function MembershipPassPage() {
           const matchingPayment =
             (requestedReceiptNo
               ? payRes.payments.find(
-                (p) =>
-                  p.reference_type === 'MEMBERSHIP' &&
-                  p.receipt_no === requestedReceiptNo,
-              )
+                  (p) =>
+                    p.reference_type === 'MEMBERSHIP' &&
+                    p.receipt_no === requestedReceiptNo,
+                )
               : null) ??
             payRes.payments.find(
               (p) =>
@@ -137,6 +153,14 @@ export default function MembershipPassPage() {
           if (matchingPayment) setLivePayment(matchingPayment);
         }
       })
+      .catch((error) => {
+        if (!active) return;
+        setLoadError(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to load your track membership receipt right now.',
+        );
+      })
       .finally(() => {
         if (active) setLoading(false);
       });
@@ -144,7 +168,7 @@ export default function MembershipPassPage() {
     return () => {
       active = false;
     };
-  }, [location.state, requestedReceiptNo, user]);
+  }, [location.state, requestedReceiptNo, user, authLoading, reloadNonce]);
 
   const breakdown = useMemo<ApiPaymentPricingBreakdown | null>(() => {
     if (!liveMembership) return null;
@@ -196,15 +220,32 @@ export default function MembershipPassPage() {
     }, 2400);
   };
 
-  const sessionHours =
-    liveMembership?.session_window === 'MORNING'
-      ? '05:00 AM – 10:00 AM'
-      : liveMembership?.session_window === 'EVENING'
-        ? '03:00 PM – 09:00 PM'
-        : '05:00 AM – 09:00 PM';
+  const sessionDisplay = useMemo(() => {
+    if (!liveMembership) return '';
+    if (liveMembership.session_slot?.trim()) {
+      return liveMembership.session_slot.trim();
+    }
+    const facilityCode = liveMembership.facility_code ?? liveMembership.facility?.code;
+    if (facilityCode === 'BADMINTON_COURT') {
+      if (liveMembership.session_window === 'MORNING') {
+        return 'Morning (05:00 AM – 11:00 AM)';
+      }
+      if (liveMembership.session_window === 'EVENING') {
+        return 'Evening (05:30 PM – 10:00 PM)';
+      }
+      return 'Allotted Indoor Batch';
+    }
+    if (liveMembership.session_window === 'MORNING') {
+      return 'Morning (05:30 AM – 09:00 AM)';
+    }
+    if (liveMembership.session_window === 'EVENING') {
+      return 'Evening (06:00 PM – 09:00 PM)';
+    }
+    return 'Morning & Evening (05:30 AM – 09:00 AM & 06:00 PM – 09:00 PM)';
+  }, [liveMembership]);
 
   const isGovt =
-    liveMembership?.user_category === 'GOVT_PERSONNEL' || user?.role === 'GOVT_PERSONNEL';
+    liveMembership?.user_category === 'GOVT_PERSONNEL' || isVerifiedGovtUser(user);
   const concessionAmount = Number(breakdown?.concession_discount ?? 0);
 
   return (
@@ -239,10 +280,23 @@ export default function MembershipPassPage() {
           </div>
         </div>
 
-        {loading ? (
+        {loading || (authLoading && !liveMembership) ? (
           <PageLoader
             kind="wave"
             caption={t('Loading membership receipt...')}
+          />
+        ) : loadError && !liveMembership ? (
+          <PortalErrorState
+            variant="card"
+            tone="error"
+            className="max-w-lg mx-auto w-full"
+            title={t('Unable to Load Membership Receipt')}
+            description={loadError}
+            onRetry={() => {
+              setLoading(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            retryLabel={t('Try Again')}
           />
         ) : !liveMembership ? (
           <div className="rounded-[26px] bg-white/90 border border-slate-200/85 p-9 text-center max-w-lg mx-auto flex flex-col items-center gap-4">
@@ -340,20 +394,20 @@ export default function MembershipPassPage() {
             </div>
 
             {/* Details Grid */}
-            <div className="px-6 py-6 sm:px-8 grid grid-cols-1 sm:grid-cols-2 gap-4 border-b border-slate-200/80">
+            <div className="px-4 py-5 sm:px-8 sm:py-6 grid grid-cols-1 sm:grid-cols-2 gap-4 border-b border-slate-200/80">
               <div className="rounded-[16px] bg-slate-50/75 border border-slate-200/70 p-4 flex items-start gap-3">
                 <span className="w-9 h-9 rounded-xl bg-white border border-slate-200/80 text-[#165DF5] flex items-center justify-center shrink-0">
                   <User className="w-4 h-4" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
                     {t('Member')}
                   </span>
-                  <p className="text-[15px] font-bold text-[#0F172A] mt-0.5">
+                  <p className="text-[15px] font-bold text-[#0F172A] mt-0.5 break-words">
                     {user?.full_name ?? liveMembership.user?.full_name ?? 'Registered Member'}
                   </p>
                   {user?.username && (
-                    <p className="text-[12px] font-mono text-[#64748B]">@{user.username}</p>
+                    <p className="text-[12px] font-mono text-[#64748B] truncate">@{user.username}</p>
                   )}
                 </div>
               </div>
@@ -362,7 +416,7 @@ export default function MembershipPassPage() {
                 <span className="w-9 h-9 rounded-xl bg-white border border-slate-200/80 text-[#165DF5] flex items-center justify-center shrink-0">
                   <CalendarDays className="w-4 h-4" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
                     {t('Validity Period')}
                   </span>
@@ -382,15 +436,15 @@ export default function MembershipPassPage() {
                 <span className="w-9 h-9 rounded-xl bg-white border border-slate-200/80 text-[#165DF5] flex items-center justify-center shrink-0">
                   <Clock className="w-4 h-4" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
                     {t('Facility & Session Window')}
                   </span>
-                  <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5">
+                  <p className="text-[14.5px] font-bold text-[#0F172A] mt-0.5 break-words">
                     {liveMembership.facility?.name ?? 'Synthetic 400m Athletic Track'}
                   </p>
                   <p className="text-[12px] text-[#475569] tabular-nums">
-                    {liveMembership.session_window} • {sessionHours}
+                    {sessionDisplay}
                   </p>
                 </div>
               </div>
@@ -399,7 +453,7 @@ export default function MembershipPassPage() {
                 <span className="w-9 h-9 rounded-xl bg-white border border-slate-200/80 text-[#165DF5] flex items-center justify-center shrink-0">
                   <CreditCard className="w-4 h-4" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#64748B]">
                     {t('Payment Mode')}
                   </span>
@@ -423,71 +477,75 @@ export default function MembershipPassPage() {
 
             {/* Structured Pricing Breakdown */}
             {breakdown && (
-              <div className="px-6 py-6 sm:px-8">
+              <div className="px-4 py-5 sm:px-8 sm:py-6">
                 <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#64748B] mb-3.5">
                   {t('Official Fee Receipt Breakdown')}
                 </h2>
-                <div className="rounded-[18px] bg-slate-50/80 border border-slate-200/80 p-5 flex flex-col gap-2.5 text-[14px]">
-                  <div className="flex items-center justify-between text-[#475569]">
+                <div className="rounded-[18px] bg-slate-50/80 border border-slate-200/80 p-4 sm:p-5 flex flex-col gap-2.5 text-[14px]">
+                  <div className="flex items-center justify-between gap-3 text-[#475569]">
                     <span>{t('Base Fee')}</span>
-                    <span className="font-semibold text-[#0F172A] tabular-nums">
+                    <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
                       {formatInr(breakdown.base_fee)}
                     </span>
                   </div>
 
-                  {(concessionAmount > 0 || isGovt) && (
-                    <div className="flex items-center justify-between text-emerald-700">
+                  {(concessionAmount > 0 || Boolean(liveMembership.is_police_waiver)) && (
+                    <div className="flex items-center justify-between gap-3 text-emerald-700">
                       <span className="font-medium">
-                        {t('Govt / Police Concession')}
+                        {liveMembership.is_police_waiver
+                          ? t('Serving / Retired Police Fee Waiver')
+                          : t('Govt / Police Concession')}
                         {breakdown.concession_percent > 0 ? ` (${breakdown.concession_percent}%)` : ''}
                       </span>
-                      <span className="font-semibold tabular-nums">
-                        −{formatInr(breakdown.concession_discount)}
+                      <span className="font-semibold tabular-nums shrink-0 whitespace-nowrap">
+                        {concessionAmount > 0
+                          ? `−${formatInr(breakdown.concession_discount)}`
+                          : t('Waived')}
                       </span>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between text-[#475569]">
+                  <div className="flex items-center justify-between gap-3 text-[#475569]">
                     <span>{t('Taxable Subtotal')}</span>
-                    <span className="font-semibold text-[#0F172A] tabular-nums">
+                    <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
                       {formatInr(breakdown.taxable_subtotal)}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-[#475569]">
+                  <div className="flex items-center justify-between gap-3 text-[#475569]">
                     <span>
                       {(livePayment?.gst_mode ?? liveMembership.gst_mode) === 'INCLUSIVE'
                         ? `Incl. ${breakdown.gst_rate}% GST`
                         : `+ ${breakdown.gst_rate}% GST`}
                     </span>
-                    <span className="font-semibold text-[#0F172A] tabular-nums">
+                    <span className="font-semibold text-[#0F172A] tabular-nums shrink-0 whitespace-nowrap">
                       {formatInr(breakdown.gst_amount)}
                     </span>
                   </div>
 
-                  <div className="mt-1.5 pt-3.5 border-t border-dashed border-slate-300 flex items-center justify-between">
+                  <div className="mt-1.5 pt-3.5 border-t border-dashed border-slate-300 flex items-center justify-between gap-3">
                     <span className="font-bold text-[#0F172A]">
                       {t('Total Paid')}
                     </span>
-                    <span className="font-display text-[25px] font-extrabold text-[#165DF5] tabular-nums">
+                    <span className="font-display text-[25px] font-extrabold text-[#165DF5] tabular-nums shrink-0 whitespace-nowrap">
                       {formatInr(breakdown.final_total_paid)}
                     </span>
                   </div>
                 </div>
 
-                <div className="print:hidden mt-5 flex flex-wrap items-center gap-2.5">
+                <div className="print:hidden mt-5 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="btn-primary !h-11 px-5 text-[13.5px] inline-flex items-center gap-2"
+                    className="btn-primary w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px] inline-flex items-center justify-center gap-2"
                   >
-                    <Printer className="w-4 h-4" />
+                    <Printer className="w-4 h-4 shrink-0" />
                     <span>{t('Print Receipt')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyRef}
-                    className="btn-glass !h-11 px-4 text-[13.5px] inline-flex items-center gap-2"
+                    className="btn-glass w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-4 text-[13.5px] inline-flex items-center justify-center gap-2"
                   >
                     {copiedCode ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />

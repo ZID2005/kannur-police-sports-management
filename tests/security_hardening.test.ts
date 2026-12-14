@@ -216,7 +216,7 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
       ];
 
       // 36+ consecutive GET requests across slot browsing, summaries, bookings, memberships, and receipts
-      // (exceeding RATE_LIMIT_BOOKING_MAX=30) must ALL pass under generalApiLimiter (300) and never 429
+      // (exceeding RATE_LIMIT_BOOKING_MAX=30) must ALL pass under generalApiLimiter (600) and never 429
       for (let i = 0; i < 36; i += 1) {
         const date = browseDates[i % browseDates.length];
         const slotRes = await request(app)
@@ -226,7 +226,7 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
           .set('x-rate-limit-test-key', ipBucket)
           .set('x-rate-limit-test-scope', userScope);
         expect(slotRes.status).toBe(200);
-        expect(slotRes.headers['ratelimit-limit']).toBe('300');
+        expect(slotRes.headers['ratelimit-limit']).toBe('600');
       }
 
       const readEndpoints = [
@@ -244,7 +244,7 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
           .set('x-rate-limit-test-key', ipBucket)
           .set('x-rate-limit-test-scope', userScope);
         expect(res.status).toBe(200);
-        expect(res.headers['ratelimit-limit']).toBe('300');
+        expect(res.headers['ratelimit-limit']).toBe('600');
       }
 
       // Confirm zero booking/checkout quota was consumed by any of the 41 read-only GET calls above
@@ -265,6 +265,125 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
       expect(firstReserve.status).toBe(201);
       expect(firstReserve.headers['ratelimit-limit']).toBe('30');
       expect(firstReserve.headers['ratelimit-remaining']).toBe('29');
+    });
+
+    it('enforces dedicated gateVerifyLimiter (120 req/15m in production) on GET /api/admin/verify-pass', async () => {
+      const adminLogin = await loginWith('insp_rajeev', 'KcpAdmin@2026!');
+      expect(adminLogin.status).toBe(200);
+      const adminCookie = adminLogin.headers['set-cookie'];
+
+      const res = await request(app)
+        .get('/api/admin/verify-pass?qr=KCP-TEST-GATE-TOKEN')
+        .set('Cookie', adminCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-key', `gate-ip-${Date.now()}`)
+        .set('x-rate-limit-test-scope', `gate-user-${Date.now()}`);
+
+      expect(res.status).not.toBe(429);
+      expect(res.headers['ratelimit-limit']).toBe('120');
+      expect(res.headers['ratelimit-remaining']).toBe('119');
+    });
+
+    it('enforces dedicated changePasswordLimiter (10 req/15m per user), adminActionLimiter on user/receipt mutations, and webhookLimiter (300/1m) without leaking static 100 KB size copy in 413', async () => {
+      const adminRes = await loginWith('insp_rajeev', 'KcpAdmin@2026!');
+      const memberRes = await loginWith('priya_mohan', 'PriyaSports@2026!');
+      const otherMemberRes = await loginWith('arjun_menon', 'ArjunSports@2026!');
+      expect(adminRes.status).toBe(200);
+      expect(memberRes.status).toBe(200);
+      expect(otherMemberRes.status).toBe(200);
+
+      const adminCookie = adminRes.headers['set-cookie'];
+      const memberCookie = memberRes.headers['set-cookie'];
+      const otherCookie = otherMemberRes.headers['set-cookie'];
+      const scope = `chg-pw-scope-${Date.now()}`;
+
+      // 1. changePasswordLimiter allows 10/15m per authenticated user and blocks 11th
+      for (let i = 0; i < 10; i += 1) {
+        const res = await request(app)
+          .post('/api/auth/change-password')
+          .set('Cookie', memberCookie)
+          .set('x-enable-rate-limit-test', 'true')
+          .set('x-rate-limit-test-scope', scope)
+          .send({
+            current_password: 'WrongCurrentPassword!',
+            new_password: 'NewStrongPass@2027!',
+          });
+        expect(res.status).toBe(400);
+        expect(res.body.errorCode).toBe('INVALID_CURRENT_PASSWORD');
+        expect(res.headers['ratelimit-limit']).toBe('10');
+      }
+
+      const throttledChange = await request(app)
+        .post('/api/auth/change-password')
+        .set('Cookie', memberCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-scope', scope)
+        .send({
+          current_password: 'WrongCurrentPassword!',
+          new_password: 'NewStrongPass@2027!',
+        });
+      expect(throttledChange.status).toBe(429);
+      expect(throttledChange.headers['retry-after']).toBeDefined();
+      expect(throttledChange.body.errorCode).toBe('RATE_LIMIT_EXCEEDED');
+
+      // Other user on same IP retains full changePasswordLimiter quota
+      const otherChange = await request(app)
+        .post('/api/auth/change-password')
+        .set('Cookie', otherCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-scope', scope)
+        .send({
+          current_password: 'WrongCurrentPassword!',
+          new_password: 'NewStrongPass@2027!',
+        });
+      expect(otherChange.status).toBe(400);
+      expect(otherChange.body.errorCode).toBe('INVALID_CURRENT_PASSWORD');
+      expect(otherChange.headers['ratelimit-limit']).toBe('10');
+      expect(otherChange.headers['ratelimit-remaining']).toBe('9');
+
+      // 2. adminActionLimiter covers user moderation, admin password reset, and office receipt mutations
+      const dummyId = '00000000-0000-4000-8000-000000000099';
+      const adminScope = `admin-act-${Date.now()}`;
+      const statusRes = await request(app)
+        .patch(`/api/admin/users/${dummyId}/status`)
+        .set('Cookie', adminCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-scope', adminScope)
+        .send({ account_status: 'SUSPENDED', reason: 'Quota check' });
+      expect(statusRes.headers['ratelimit-limit']).toBe('30');
+
+      const resetRes = await request(app)
+        .post(`/api/admin/users/${dummyId}/reset-password`)
+        .set('Cookie', adminCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-scope', adminScope)
+        .send({ reason: 'Quota check' });
+      expect(resetRes.headers['ratelimit-limit']).toBe('30');
+
+      const receiptRes = await request(app)
+        .post('/api/admin/payments/office-receipt')
+        .set('Cookie', adminCookie)
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-scope', adminScope)
+        .send({ reference_type: 'SLOT_BOOKING', reference_id: dummyId });
+      expect(receiptRes.headers['ratelimit-limit']).toBe('30');
+
+      // 3. webhookLimiter enforces 300/min ceiling per IP
+      const webhookRes = await request(app)
+        .post('/api/payments/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-enable-rate-limit-test', 'true')
+        .set('x-rate-limit-test-key', `wh-ip-${Date.now()}`)
+        .send(JSON.stringify({ event: 'payment.captured' }));
+      expect(webhookRes.headers['ratelimit-limit']).toBe('300');
+      expect(webhookRes.headers['ratelimit-remaining']).toBe('299');
+
+      // 4. Generic 413 message does not hardcode "(100 KB)"
+      const hugePayload = { username: 'priya_mohan', password: 'A'.repeat(120 * 1024) };
+      const tooLargeRes = await request(app).post('/api/auth/login').send(hugePayload);
+      expect(tooLargeRes.status).toBe(413);
+      expect(tooLargeRes.body.errorCode).toBe('PAYLOAD_TOO_LARGE');
+      expect(tooLargeRes.body.message).not.toContain('100 KB');
     });
 
     it('throttles genuine POST booking/checkout bursts per authenticated user without blocking another user sharing the same IP', async () => {
@@ -391,6 +510,8 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
       expect(parseTrustProxy('loopback')).toBe('loopback');
 
       // 2. Environment-aware rate-limit defaults preserve strict production caps & respect higher dev .env overrides
+      expect(PROD_RATE_LIMIT_DEFAULTS.api).toBe(600);
+      expect(DEV_RATE_LIMIT_DEFAULTS.api).toBe(2000);
       expect(resolveRateLimits({ NODE_ENV: 'production' })).toEqual(PROD_RATE_LIMIT_DEFAULTS);
       expect(resolveRateLimits({ NODE_ENV: 'development' })).toEqual(DEV_RATE_LIMIT_DEFAULTS);
       expect(
@@ -924,6 +1045,165 @@ describe('Production Security Hardening, Dual Password Recovery & On-Premise Rea
           CORS_ALLOWED_ORIGINS: 'https://sports.kannurpolice.kerala.gov.in,*',
         })
       ).toThrow(/wildcard '\*'/);
+    });
+
+    it('rejects loopback/localhost origins in production and supports CORS_ORIGIN alias under identical rules', () => {
+      const badOrigins = [
+        'http://localhost',
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://0.0.0.0:4000',
+        'http://[::1]:5173',
+        'https://sub.localhost',
+        'https://sports.kannurpolice.kerala.gov.in,http://localhost:5173',
+      ];
+      for (const origin of badOrigins) {
+        expect(() =>
+          validateProductionEnv({ ...validProdEnv, CORS_ALLOWED_ORIGINS: origin })
+        ).toThrow(/loopback|localhost/i);
+      }
+
+      const aliasEnv: NodeJS.ProcessEnv = {
+        NODE_ENV: validProdEnv.NODE_ENV,
+        JWT_SECRET: validProdEnv.JWT_SECRET,
+        DATABASE_URL: validProdEnv.DATABASE_URL,
+        CORS_ORIGIN: 'https://sports.kannurpolice.kerala.gov.in',
+      };
+      expect(validateProductionEnv(aliasEnv).corsAllowedOrigins).toEqual([
+        'https://sports.kannurpolice.kerala.gov.in',
+      ]);
+
+      expect(() =>
+        validateProductionEnv({ ...aliasEnv, CORS_ORIGIN: 'http://127.0.0.1:5173' })
+      ).toThrow(/loopback|localhost/i);
+    });
+
+    it('enforces atomic single-use resetPassword under concurrency and prunes expired >24h reset tokens', async () => {
+      process.env.SMTP_HOST = 'smtp.kannurpolice.local';
+      process.env.SMTP_PORT = '587';
+      process.env.SMTP_FROM = 'sports-noreply@kannurpolice.kerala.gov.in';
+      process.env.APP_BASE_URL = 'https://sports.kannurpolice.kerala.gov.in';
+
+      const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'concurrent-reset-1' });
+      setMailTransportForTest({ sendMail: sendMailMock });
+
+      const priya = await activeMockDb.user.findUnique({ where: { username: 'priya_mohan' } });
+      expect(priya).toBeTruthy();
+
+      // Seed one >24h expired token (should be pruned) and one 10-minute expired token (should stay)
+      const staleOld = await activeMockDb.passwordResetToken.create({
+        data: {
+          user_id: priya.id,
+          token_hash: crypto.createHash('sha256').update('stale-old-25h').digest('hex'),
+          expires_at: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        },
+      });
+      const recentExpired = await activeMockDb.passwordResetToken.create({
+        data: {
+          user_id: priya.id,
+          token_hash: crypto.createHash('sha256').update('recent-10m').digest('hex'),
+          expires_at: new Date(Date.now() - 10 * 60 * 1000),
+        },
+      });
+
+      const forgotRes = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'priya.mohan@example.org' });
+      expect(forgotRes.status).toBe(200);
+
+      expect(
+        await activeMockDb.passwordResetToken.findUnique({ where: { id: staleOld.id } })
+      ).toBeNull();
+      expect(
+        await activeMockDb.passwordResetToken.findUnique({ where: { id: recentExpired.id } })
+      ).not.toBeNull();
+
+      const tokenMatch = String(sendMailMock.mock.calls[0][0].text).match(/token=([a-f0-9]{64})/);
+      const rawToken = tokenMatch![1];
+
+      const [resA, resB] = await Promise.all([
+        request(app)
+          .post('/api/auth/reset-password')
+          .send({ token: rawToken, new_password: 'ConcurrentPass1@2027' }),
+        request(app)
+          .post('/api/auth/reset-password')
+          .send({ token: rawToken, new_password: 'ConcurrentPass2@2027' }),
+      ]);
+
+      const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 400]);
+      const failed = resA.status === 400 ? resA : resB;
+      expect(failed.body.errorCode).toBe('INVALID_OR_EXPIRED_RESET_TOKEN');
+    });
+
+    it('rejects unsafe URL schemes and oversized login/password/search/bulk-slot inputs with HTTP 400', async () => {
+      const adminCookie = (await loginWith('insp_rajeev', 'KcpAdmin@2026!')).headers['set-cookie'];
+      const priyaCookie = (await loginWith('priya_mohan', 'PriyaSports@2026!')).headers['set-cookie'];
+
+      // 1. Unsafe / over-length profile_photo_url on register
+      for (const badUrl of [
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'file:///etc/passwd',
+        `https://example.org/${'a'.repeat(500)}.png`,
+      ]) {
+        const regBad = await request(app).post('/api/auth/register').send({
+          full_name: 'Bad Url User',
+          email: `bad_${Date.now()}@example.org`,
+          username: `bad_${Math.random().toString(36).slice(2, 8)}`,
+          password: 'ValidPass@2026!',
+          role: 'PUBLIC',
+          profile_photo_url: badUrl,
+        });
+        expect(regBad.status).toBe(400);
+      }
+
+      // 2. Unsafe govt_service_proof_url on membership apply
+      for (const badProofUrl of ['javascript:alert(1)', 'data:image/svg+xml,<svg></svg>']) {
+        const proofBad = await request(app)
+          .post('/api/memberships/apply')
+          .set('Cookie', priyaCookie)
+          .send({
+            duration_months: 1,
+            session_window: 'MORNING',
+            govt_service_proof_url: badProofUrl,
+          });
+        expect(proofBad.status).toBe(400);
+      }
+
+      // 3. Oversized login identifier/password and change-password current_password
+      const longPassLogin = await request(app)
+        .post('/api/auth/login')
+        .send({ identifier: 'priya_mohan', password: 'A'.repeat(129) });
+      expect(longPassLogin.status).toBe(400);
+
+      const longIdLogin = await request(app)
+        .post('/api/auth/login')
+        .send({ identifier: 'a'.repeat(151), password: 'Password@123' });
+      expect(longIdLogin.status).toBe(400);
+
+      const longCurrentPw = await request(app)
+        .post('/api/auth/change-password')
+        .set('Cookie', priyaCookie)
+        .send({ current_password: 'A'.repeat(129), new_password: 'NewStrongPass@2027!' });
+      expect(longCurrentPw.status).toBe(400);
+
+      // 4. Oversized admin membership search query
+      const longSearch = await request(app)
+        .get(`/api/admin/memberships?search=${'x'.repeat(101)}`)
+        .set('Cookie', adminCookie);
+      expect(longSearch.status).toBe(400);
+
+      // 5. Over-limit bulk slot pricing UUID array (> 200 items)
+      const tooManySlotIds = Array.from(
+        { length: 201 },
+        (_, idx) => `00000000-0000-4000-8000-${String(idx).padStart(12, '0')}`
+      );
+      const bulkOver = await request(app)
+        .patch('/api/admin/facilities/POLICE_TURF/slots/pricing')
+        .set('Cookie', adminCookie)
+        .send({ slot_ids: tooManySlotIds, reset_to_base: true });
+      expect(bulkOver.status).toBe(400);
     });
   });
 

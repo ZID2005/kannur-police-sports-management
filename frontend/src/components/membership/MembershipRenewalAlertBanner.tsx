@@ -85,7 +85,7 @@ export function MembershipRenewalAlertBanner({
         <div className="min-w-0 flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-[0.05em] border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl sm:rounded-full text-[11px] font-bold uppercase tracking-[0.05em] border ${
                 isExpired
                   ? 'bg-red-100/90 text-red-800 border-red-200'
                   : 'bg-amber-100/90 text-amber-900 border-amber-300/80'

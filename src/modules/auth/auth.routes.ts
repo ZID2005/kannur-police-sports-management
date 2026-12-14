@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { authenticate } from '../../middleware/auth.middleware';
-import { authLimiter, passwordResetLimiter } from '../../middleware/rateLimit';
+import {
+  authLimiter,
+  changePasswordLimiter,
+  passwordResetLimiter,
+} from '../../middleware/rateLimit';
 import { validateBody } from '../../middleware/validate.middleware';
 import { AuthController } from './auth.controller';
 import {
@@ -35,6 +39,7 @@ authRouter.post(
 authRouter.post(
   '/change-password',
   authenticate,
+  changePasswordLimiter,
   validateBody(changePasswordSchema),
   AuthController.changePassword
 );

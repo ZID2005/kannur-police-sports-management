@@ -97,6 +97,7 @@ export interface MemberIdCardViewProps {
   showBackFace?: boolean;
   showDownloadButton?: boolean;
   downloadFilename?: string;
+  preRenderedAssets?: RenderedMemberIdCardAssets | null;
   onAssetsReady?: (assets: RenderedMemberIdCardAssets | null) => void;
   className?: string;
 }
@@ -115,6 +116,7 @@ export function MemberIdCardView({
   showBackFace = true,
   showDownloadButton = false,
   downloadFilename,
+  preRenderedAssets = null,
   onAssetsReady,
   className = '',
 }: MemberIdCardViewProps) {
@@ -130,12 +132,20 @@ export function MemberIdCardView({
     [card.pass_code, card.qr_token, card.qr_verification_url]
   );
 
-  const [assets, setAssets] = useState<RenderedMemberIdCardAssets | null>(null);
-  const [rendering, setRendering] = useState<boolean>(true);
+  const [assets, setAssets] = useState<RenderedMemberIdCardAssets | null>(preRenderedAssets);
+  const [rendering, setRendering] = useState<boolean>(!preRenderedAssets);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [downloadedRecently, setDownloadedRecently] = useState<boolean>(false);
 
   useEffect(() => {
+    if (preRenderedAssets) {
+      setAssets(preRenderedAssets);
+      setRendering(false);
+      setRenderError(null);
+      onAssetsReady?.(preRenderedAssets);
+      return undefined;
+    }
+
     let cancelled = false;
     setRendering(true);
     setRenderError(null);
@@ -144,6 +154,7 @@ export function MemberIdCardView({
       fullName: resolvedName || 'Registered Member',
       passCode: card.pass_code,
       planName: resolvePlanTitle(card),
+      durationMonths: card.duration_months,
       facilityName:
         card.facility_name ||
         card.facility?.name ||
@@ -180,19 +191,22 @@ export function MemberIdCardView({
   }, [
     card,
     onAssetsReady,
+    preRenderedAssets,
     resolvedName,
     resolvedPhoto,
     resolvedQrUrl,
   ]);
 
+  const resolvedAssets = preRenderedAssets ?? assets;
+
   const handleDownload = () => {
-    if (!assets?.frontDataUrl) return;
-    downloadMemberIdCardPng(assets.frontDataUrl, card.pass_code, downloadFilename);
+    if (!resolvedAssets?.frontDataUrl) return;
+    downloadMemberIdCardPng(resolvedAssets.frontDataUrl, card.pass_code, downloadFilename);
     setDownloadedRecently(true);
     window.setTimeout(() => setDownloadedRecently(false), 2400);
   };
 
-  if (rendering) {
+  if (rendering && !resolvedAssets) {
     return (
       <div
         className={`flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-slate-50/80 p-10 ${className}`}
@@ -205,7 +219,7 @@ export function MemberIdCardView({
     );
   }
 
-  if (renderError || !assets) {
+  if (renderError || !resolvedAssets) {
     return (
       <div
         className={`rounded-2xl border border-rose-200 bg-rose-50 px-5 py-6 text-center text-sm text-rose-800 ${className}`}
@@ -229,7 +243,7 @@ export function MemberIdCardView({
           <figure className="flex flex-col items-center">
             <div className="w-full max-w-[310px] rounded-2xl overflow-hidden border border-slate-200/90 bg-white shadow-[0_14px_34px_-16px_rgba(15,23,42,0.22)]">
               <img
-                src={assets.frontDataUrl}
+                src={resolvedAssets.frontDataUrl}
                 alt={`Official Member ID Card Front — ${resolvedName || card.pass_code}`}
                 className="block w-full h-auto select-none"
               />
@@ -243,7 +257,7 @@ export function MemberIdCardView({
             <figure className="flex flex-col items-center">
               <div className="w-full max-w-[310px] rounded-2xl overflow-hidden border border-slate-200/90 bg-white shadow-[0_14px_34px_-16px_rgba(15,23,42,0.22)]">
                 <img
-                  src={assets.backDataUrl}
+                  src={resolvedAssets.backDataUrl}
                   alt={`Official Member ID Card Back — Rules & Helpline (${card.pass_code})`}
                   className="block w-full h-auto select-none"
                 />
@@ -257,7 +271,7 @@ export function MemberIdCardView({
 
         {/* Clean Verification & Validity Strip below the printable card */}
         <div className="mt-4 max-w-[660px] mx-auto rounded-xl border border-slate-200/90 bg-slate-50/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
-          <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
             <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
             <span>Pass {card.pass_code}</span>
             {(card.is_police_waiver || isGovtVerified) && (

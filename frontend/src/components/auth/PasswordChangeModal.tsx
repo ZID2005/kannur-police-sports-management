@@ -160,7 +160,7 @@ export function PasswordChangeModal({
       />
 
       <div
-        className="relative z-10 w-full max-w-[460px] rounded-[26px] p-6 sm:p-7 text-[#0F172A] shadow-[0_28px_64px_-16px_rgba(15,23,42,0.32)]"
+        className="relative z-10 w-full max-w-[460px] max-h-[92dvh] overflow-y-auto overscroll-contain rounded-[26px] p-5 sm:p-7 text-[#0F172A] shadow-[0_28px_64px_-16px_rgba(15,23,42,0.32)]"
         style={{
           background: 'rgba(255, 255, 255, 0.97)',
           backdropFilter: 'blur(36px)',
@@ -170,7 +170,7 @@ export function PasswordChangeModal({
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <span
               className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
                 mandatory
@@ -203,7 +203,7 @@ export function PasswordChangeModal({
               disabled={submitting}
               onClick={onClose}
               aria-label="Close modal"
-              className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200/80 text-[#475569] flex items-center justify-center transition"
+              className="w-11 h-11 sm:w-9 sm:h-9 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 rounded-full bg-slate-100 hover:bg-slate-200/80 text-[#475569] flex items-center justify-center transition shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -309,14 +309,14 @@ export function PasswordChangeModal({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-3 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2">
             {mandatory ? (
               <button
                 type="button"
                 onClick={() => logout()}
-                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#64748B] hover:text-[#E5484D] transition"
+                className="min-h-[44px] px-4 inline-flex items-center justify-center gap-1.5 text-[13px] font-semibold text-[#64748B] hover:text-[#E5484D] transition"
               >
-                <LogOut className="w-4 h-4" />
+                <LogOut className="w-4 h-4 shrink-0" />
                 <span>{t('Sign out')}</span>
               </button>
             ) : (
@@ -324,7 +324,7 @@ export function PasswordChangeModal({
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="h-11 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#334155] text-[13.5px] font-semibold transition"
+                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#334155] text-[13.5px] font-semibold transition w-full sm:w-auto"
               >
                 {t('Cancel')}
               </button>
@@ -333,7 +333,7 @@ export function PasswordChangeModal({
             <button
               type="submit"
               disabled={!canSubmit}
-              className="btn-primary !h-11 px-6 text-[13.5px] inline-flex items-center justify-center gap-2 disabled:opacity-50"
+              className="btn-primary w-full sm:w-auto min-h-[44px] !h-auto py-2.5 px-6 text-[13.5px] inline-flex items-center justify-center gap-2 text-center disabled:opacity-50"
             >
               {submitting ? (
                 <>

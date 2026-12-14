@@ -1,7 +1,9 @@
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CalendarDays,
   Camera,
@@ -14,17 +16,22 @@ import {
   Loader2,
   MapPin,
   Phone,
+  Printer,
   QrCode,
   RefreshCw,
+  RotateCw,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   ApiError,
+  facilitiesApi,
   membershipsApi,
   paymentsApi,
+  type ApiFacility,
   type ApiMembership,
 } from '@/api/client';
 import { completeGatewayOrMockSettlement } from '@/lib/razorpay';
@@ -43,18 +50,21 @@ import {
   setCachedUserMemberships,
 } from '@/utils/idCardCache';
 import {
+  buildAdminIdCardFilename,
   compressMemberPhotoFile,
-  downloadMemberIdCardPng,
+  downloadMemberIdCardPdf,
   renderMemberIdCardAssets,
   type RenderedMemberIdCardAssets,
 } from '@/utils/idCardCanvas';
 import {
+  MemberIdCardView,
   formatAssignedSessionDisplay,
   formatCardDateLabel,
   resolveBrowserQrVerificationUrl,
   resolvePlanTitle,
 } from '@/components/id-card/MemberIdCardView';
-import { ACTIVATED_PASS_STORAGE_KEY } from '@/pages/public/membership/MembershipPage';
+import { getTodayIstIso } from '@/utils/istDate';
+import { ACTIVATED_PASS_STORAGE_KEY, isVerifiedGovtUser } from '@/utils/userAccess';
 import '@/styles/membership.css';
 
 function formatInrAmount(raw?: string | number | null): string {
@@ -94,7 +104,7 @@ function computePassTimelineMetrics(membership: ApiMembership) {
       : 0;
 
   if (membership.days_remaining == null && validUntil && !isExpired) {
-    const todayIstStr = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+    const todayIstStr = getTodayIstIso();
     const todayMs = Date.parse(`${todayIstStr}T00:00:00Z`);
     const endMs = Date.parse(`${validUntil.slice(0, 10)}T00:00:00Z`);
     if (Number.isFinite(endMs) && Number.isFinite(todayMs)) {
@@ -108,9 +118,10 @@ function computePassTimelineMetrics(membership: ApiMembership) {
       : 0;
 
   if (isExpired && daysOverdue === 0 && validUntil) {
+    const todayMs = Date.parse(`${getTodayIstIso()}T00:00:00Z`);
     const endMs = Date.parse(`${validUntil.slice(0, 10)}T00:00:00Z`);
-    if (Number.isFinite(endMs)) {
-      daysOverdue = Math.max(1, Math.floor((Date.now() - endMs) / 86_400_000));
+    if (Number.isFinite(endMs) && Number.isFinite(todayMs)) {
+      daysOverdue = Math.max(1, Math.round((todayMs - endMs) / 86_400_000));
     }
   }
 
@@ -193,6 +204,7 @@ export default function IdCardPage() {
   const navState = (location.state as {
     membership?: ApiMembership;
     confirmationMessage?: string;
+    renewSuccessMessage?: string;
   } | null) ?? null;
   const {
     user,
@@ -239,9 +251,10 @@ export default function IdCardPage() {
     () => Boolean(user) && initialCachedList === null && !stateMembership
   );
   const [activationNotice, setActivationNotice] = useState<string | null>(
-    () => navState?.confirmationMessage ?? null
+    () => navState?.renewSuccessMessage ?? navState?.confirmationMessage ?? null
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [facilitiesByCode, setFacilitiesByCode] = useState<Record<string, ApiFacility>>({});
 
   const [renderedAssetsState, setRenderedAssetsState] = useState<{
     userId: string;
@@ -249,6 +262,22 @@ export default function IdCardPage() {
     assets: RenderedMemberIdCardAssets;
   } | null>(null);
   const [lanyardReady, setLanyardReady] = useState<boolean>(false);
+  const [flipCount, setFlipCount] = useState<number>(0);
+  const [isLanyardFallback, setIsLanyardFallback] = useState<boolean>(false);
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const onChange = (event: MediaQueryListEvent) => setIsCoarsePointer(event.matches);
+    setIsCoarsePointer(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   const [savingIdCard, setSavingIdCard] = useState<boolean>(false);
   const [downloadedRecently, setDownloadedRecently] = useState<boolean>(false);
@@ -270,12 +299,57 @@ export default function IdCardPage() {
   } | null>(null);
 
   useEffect(() => {
+    const incomingNotice = navState?.renewSuccessMessage ?? navState?.confirmationMessage;
+    if (incomingNotice) {
+      setActivationNotice(incomingNotice);
+    }
+  }, [navState?.renewSuccessMessage, navState?.confirmationMessage]);
+
+  useEffect(() => {
     return () => {
       if (downloadFeedbackTimerRef.current !== null) {
         window.clearTimeout(downloadFeedbackTimerRef.current);
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setFacilitiesByCode({});
+      return undefined;
+    }
+    let cancelled = false;
+    facilitiesApi
+      .list()
+      .then((res) => {
+        if (cancelled) return;
+        const map: Record<string, ApiFacility> = {};
+        for (const fac of res.facilities) {
+          map[fac.code] = fac;
+        }
+        setFacilitiesByCode(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, renewModalOpen]);
+
+  useEffect(() => {
+    if (!renewModalOpen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !renewSubmitting && !verifyingPayment) {
+        setRenewModalOpen(false);
+      }
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [renewModalOpen, renewSubmitting, verifyingPayment]);
 
   // SWR load & silent background revalidation whenever signed-in user changes
   useEffect(() => {
@@ -369,6 +443,8 @@ export default function IdCardPage() {
       membershipId: activeMembership.id,
       fullName: activeMembership.full_name || user.full_name,
       passCode: activeMembership.pass_code,
+      planName: resolvePlanTitle(activeMembership),
+      durationMonths: activeMembership.duration_months,
       sessionSlot: activeMembership.session_slot || activeMembership.session_window,
       renewalStatus: activeMembership.renewal_status,
       daysRemaining: activeMembership.days_remaining,
@@ -382,6 +458,10 @@ export default function IdCardPage() {
     activeMembership?.id,
     activeMembership?.full_name,
     activeMembership?.pass_code,
+    activeMembership?.plan_name,
+    activeMembership?.duration_months,
+    activeMembership?.facility?.code,
+    activeMembership?.renewal_fee_preview?.plan_label,
     activeMembership?.session_slot,
     activeMembership?.session_window,
     activeMembership?.renewal_status,
@@ -425,6 +505,7 @@ export default function IdCardPage() {
       fullName: activeMembership.full_name || user.full_name,
       passCode: activeMembership.pass_code,
       planName: resolvePlanTitle(activeMembership),
+      durationMonths: activeMembership.duration_months,
       facilityName: activeMembership.facility_name || activeMembership.facility?.name,
       sessionWindow: activeMembership.session_window,
       sessionSlot: activeMembership.session_slot,
@@ -469,13 +550,25 @@ export default function IdCardPage() {
   }, []);
 
   const handleSaveAndDownloadIdCard = useCallback(async () => {
-    if (!activeMembership || !cardAssets?.frontDataUrl || savingIdCard || !user) return;
+    if (
+      !activeMembership ||
+      !cardAssets?.frontDataUrl ||
+      !cardAssets?.backDataUrl ||
+      savingIdCard ||
+      !user
+    ) {
+      return;
+    }
 
     setSavingIdCard(true);
     setErrorMessage(null);
 
     try {
-      downloadMemberIdCardPng(cardAssets.frontDataUrl, activeMembership.pass_code);
+      const pdfFilename = buildAdminIdCardFilename(
+        activeMembership.full_name || user.full_name,
+        activeMembership.pass_code
+      );
+      await downloadMemberIdCardPdf(cardAssets, pdfFilename);
       flashDownloadedFeedback();
 
       const wasMandatoryGate = isMandatoryGateActive;
@@ -500,7 +593,7 @@ export default function IdCardPage() {
       setErrorMessage(
         error instanceof ApiError
           ? error.message
-          : 'Could not confirm ID card save. Please try again.'
+          : 'Could not download or confirm ID card PDF. Please try again.'
       );
     } finally {
       setSavingIdCard(false);
@@ -570,8 +663,19 @@ export default function IdCardPage() {
     }
   };
 
+  const activeFacilityCode =
+    activeMembership?.renewal_fee_preview?.facility_code ??
+    activeMembership?.facility_code ??
+    activeMembership?.facility?.code ??
+    'SYNTHETIC_TRACK';
+  const activeFacilityOperationalStatus =
+    facilitiesByCode[activeFacilityCode]?.operational_status ?? 'ACTIVE';
+  const isActiveFacilityUnavailable =
+    activeFacilityOperationalStatus === 'MAINTENANCE' ||
+    activeFacilityOperationalStatus === 'CLOSED';
+
   const handleConfirmOnlineRenewal = async () => {
-    if (!activeMembership?.id || renewSubmitting || !user) return;
+    if (!activeMembership?.id || renewSubmitting || !user || isActiveFacilityUnavailable) return;
     setRenewSubmitting(true);
     setRenewError(null);
 
@@ -587,6 +691,7 @@ export default function IdCardPage() {
         window.sessionStorage.setItem(
           ACTIVATED_PASS_STORAGE_KEY,
           JSON.stringify({
+            ownerUserId: user.id,
             payment: renewed.payment,
             receipt: renewed.receipt,
             membership: renewed.membership,
@@ -737,13 +842,13 @@ export default function IdCardPage() {
           : t(`${timeline.daysRemaining} Days Left`);
 
   return (
-    <div className="relative w-full min-h-[calc(100vh-4.5rem)] lg:min-h-[860px] md:-mt-3 overflow-x-clip bg-transparent text-[#0F172A]">
+    <div className="relative w-full min-h-[calc(100vh-4.5rem)] lg:min-h-[860px] md:-mt-3 overflow-x-clip bg-transparent text-[#0F172A] print:min-h-0 print:mt-0 print:overflow-visible print:bg-white">
       {/* FULL-BLEED EDGE-TO-EDGE 3D LANYARD STAGE
           - Desktop (lg+): absolute inset-0 z-20 across 100% of viewport width & page height (ZERO clipping)
           - Mobile/Tablet (< lg): full viewport width normal flow flush under navbar */}
       <section
         aria-label={t('Official 3D Member ID Card')}
-        className="relative w-full h-[540px] sm:h-[600px] lg:absolute lg:inset-0 lg:h-full lg:z-20 bg-transparent"
+        className="print:hidden relative w-full h-[min(430px,58dvh)] sm:h-[min(560px,74dvh)] lg:absolute lg:inset-0 lg:h-full lg:z-20 bg-transparent"
       >
         {cardAssets && (
           <Lanyard
@@ -753,20 +858,22 @@ export default function IdCardPage() {
             orientation="portrait"
             finish="glossy"
             cornerRadius={0.3}
-            size={isDesktopLg ? 0.61 : 0.74}
+            size={isDesktopLg ? 0.61 : 0.63}
             anchor="center"
-            strapLength={isDesktopLg ? 0.21 : 0.26}
+            strapLength={isDesktopLg ? 0.21 : 0.22}
             strapColor="#111111"
             strapWidth={0.65}
             metal="silver"
             gravity={1}
             damping={0.5}
             elasticity={0.5}
-            breeze={0.5}
+            breeze={isDesktopLg ? 0.5 : 0}
             interactive
             intro
             imageFit="cover"
             cardColor="#ffffff"
+            flipTrigger={flipCount}
+            onWebglFallbackChange={setIsLanyardFallback}
             onReady={handleLanyardReady}
           />
         )}
@@ -776,7 +883,7 @@ export default function IdCardPage() {
           - Desktop (lg+): bottom-centered overlay at z-30 (pointer-events-none wrapper, pointer-events-auto on buttons)
           - Mobile/Tablet (< lg): stacked cleanly directly beneath the full-width lanyard */}
       <div
-        className={`relative z-30 w-full mt-4 lg:mt-0 lg:absolute lg:inset-x-0 lg:bottom-0 lg:pointer-events-none px-4 pb-6 lg:pb-10 flex flex-col items-center gap-3 transition-opacity duration-200 ${lanyardReady || cardAssets ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`print:hidden relative z-30 w-full mt-3 lg:mt-0 lg:absolute lg:inset-x-0 lg:bottom-0 lg:pointer-events-none px-4 pb-6 lg:pb-10 flex flex-col items-center gap-3 transition-opacity duration-200 ${lanyardReady || cardAssets ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
       >
         {/* Multi-Pass Switcher (only shown if member holds > 1 pass) */}
@@ -787,7 +894,7 @@ export default function IdCardPage() {
                 key={m.id}
                 type="button"
                 onClick={() => setSelectedMembershipId(m.id)}
-                className={`pointer-events-auto h-8 px-3 rounded-full text-[12px] font-semibold border transition ${m.id === activeMembership.id
+                className={`pointer-events-auto min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition ${m.id === activeMembership.id
                     ? 'bg-[#0F2557] text-white border-[#0F2557] shadow-sm'
                     : 'bg-white/75 text-[#334155] border-slate-200/90 hover:bg-white'
                   }`}
@@ -803,7 +910,7 @@ export default function IdCardPage() {
           <div
             role="region"
             aria-label="Mandatory Save Member ID Card Step"
-            className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-full bg-blue-50/95 border border-blue-200/90 text-[#0F2557] text-[13px] font-semibold shadow-sm text-center"
+            className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-2xl sm:rounded-full bg-blue-50/95 border border-blue-200/90 text-[#0F2557] text-[13px] font-semibold shadow-sm text-center"
           >
             <Sparkles className="w-4 h-4 text-[#165DF5] shrink-0" />
             <span>
@@ -822,9 +929,9 @@ export default function IdCardPage() {
           aria-label="Upload member photo"
         />
 
-        {/* Compact Horizontal Control Bar (pointer-events-auto strictly on buttons) */}
+        {/* Compact Control Bar (stacked ergonomic layout on mobile, single horizontal bar on sm+/desktop) */}
         <div
-          className="flex flex-wrap items-center justify-center gap-2.5 pointer-events-none"
+          className="w-full max-w-[420px] sm:max-w-none flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-2.5 lg:pointer-events-none"
           data-renewal-status={renewalStatus ?? activeMembership.status}
         >
           {/* Amber / Red DitherButton ONLY when EXPIRING_SOON or RENEWAL_NEEDED */}
@@ -837,7 +944,7 @@ export default function IdCardPage() {
                 setRenewError(null);
                 setRenewModalOpen(true);
               }}
-              className="pointer-events-auto text-[13px] whitespace-nowrap"
+              className="pointer-events-auto w-full sm:w-auto justify-center text-[13px] whitespace-nowrap"
             >
               {isExpired
                 ? t('Renew Membership Online')
@@ -845,55 +952,78 @@ export default function IdCardPage() {
             </DitherButton>
           )}
 
-          {/* Save / Download PNG (or Save ID Card & Continue during mandatory gate) */}
+          {/* Download 2-page PDF (Front & Back) — unlocks mandatory gate */}
           <button
             type="button"
-            disabled={savingIdCard || !cardAssets?.frontDataUrl}
+            disabled={savingIdCard || !cardAssets?.frontDataUrl || !cardAssets?.backDataUrl}
             onClick={handleSaveAndDownloadIdCard}
-            className="pointer-events-auto h-10 px-5 rounded-full bg-[#0F2557] hover:bg-[#165DF5] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_-8px_rgba(15,37,87,0.45)] transition active:scale-[0.98] disabled:opacity-60"
+            className="pointer-events-auto w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-full bg-[#0F2557] hover:bg-[#165DF5] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 text-center shadow-[0_8px_20px_-8px_rgba(15,37,87,0.45)] transition active:scale-[0.98] disabled:opacity-60"
           >
             {savingIdCard ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{t('Saving...')}</span>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{t('Generating PDF...')}</span>
               </>
             ) : downloadedRecently ? (
               <>
-                <Check className="w-4 h-4 text-emerald-300" />
+                <Check className="w-4 h-4 text-emerald-300 shrink-0" />
                 <span>
                   {isMandatoryGateActive
-                    ? t('ID Card Saved')
-                    : t('Saved PNG')}
+                    ? t('ID Card Saved (PDF)')
+                    : t('Downloaded PDF')}
                 </span>
               </>
             ) : (
               <>
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4 shrink-0" />
                 <span>
                   {isMandatoryGateActive
-                    ? t('Save ID Card & Continue')
-                    : t('Save / Download PNG')}
+                    ? t('Save ID Card (PDF) & Continue')
+                    : t('Download ID Card (PDF — Front & Back)')}
                 </span>
               </>
             )}
           </button>
 
-          {/* Upload / Update Photo (+ small delete icon when photo exists) */}
-          <div className="inline-flex items-center gap-1.5 pointer-events-none">
+          {/* Secondary Row on Mobile: Print ID Card + Flip Card */}
+          <div className="grid grid-cols-2 sm:contents gap-2 lg:pointer-events-none">
+            <button
+              type="button"
+              disabled={!cardAssets?.frontDataUrl || !cardAssets?.backDataUrl}
+              onClick={() => window.print()}
+              className="pointer-events-auto min-h-[44px] h-auto py-2 px-4 rounded-full bg-white/95 hover:bg-white border border-slate-200/90 text-[#1E293B] text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] transition active:scale-[0.98] disabled:opacity-60"
+            >
+              <Printer className="w-4 h-4 text-[#165DF5] shrink-0" />
+              <span>{t('Print ID Card')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!cardAssets?.frontDataUrl || !cardAssets?.backDataUrl}
+              onClick={() => setFlipCount((prev) => prev + 1)}
+              className="pointer-events-auto min-h-[44px] h-auto py-2 px-4 rounded-full bg-white/95 hover:bg-white border border-slate-200/90 text-[#1E293B] text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] transition active:scale-[0.98] disabled:opacity-60"
+            >
+              <RotateCw className="w-4 h-4 text-[#165DF5] shrink-0" />
+              <span>{t('Flip Card')}</span>
+            </button>
+          </div>
+
+          {/* Upload / Update Photo (+ remove icon when photo exists) */}
+          <div className="inline-flex items-center gap-2 sm:gap-1.5 lg:pointer-events-none">
             <button
               type="button"
               disabled={photoUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="pointer-events-auto h-10 px-4 rounded-full bg-white/95 hover:bg-white border border-slate-200/90 text-[#1E293B] text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] transition active:scale-[0.98] disabled:opacity-60"
+              className="pointer-events-auto flex-1 sm:flex-none min-h-[44px] h-auto py-2 px-4 rounded-full bg-white/95 hover:bg-white border border-slate-200/90 text-[#1E293B] text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.16)] transition active:scale-[0.98] disabled:opacity-60"
             >
               {photoUploading ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#165DF5]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#165DF5] shrink-0" />
                   <span>{t('Updating...')}</span>
                 </>
               ) : (
                 <>
-                  <Camera className="w-4 h-4 text-[#165DF5]" />
+                  <Camera className="w-4 h-4 text-[#165DF5] shrink-0" />
                   <span>
                     {resolvedPhotoDataUrl
                       ? t('Update Photo')
@@ -910,7 +1040,7 @@ export default function IdCardPage() {
                 onClick={handleRemovePhoto}
                 aria-label={t('Remove member photo')}
                 title={t('Remove photo')}
-                className="pointer-events-auto h-10 w-10 rounded-full bg-white/95 hover:bg-rose-50 border border-slate-200/90 hover:border-rose-200 text-slate-500 hover:text-rose-600 inline-flex items-center justify-center shadow-[0_6px_18px_-8px_rgba(15,23,42,0.14)] transition active:scale-[0.96] disabled:opacity-60"
+                className="pointer-events-auto h-11 w-11 sm:h-10 sm:w-10 rounded-full bg-white/95 hover:bg-rose-50 border border-slate-200/90 hover:border-rose-200 text-slate-500 hover:text-rose-600 inline-flex items-center justify-center shrink-0 shadow-[0_6px_18px_-8px_rgba(15,23,42,0.14)] transition active:scale-[0.96] disabled:opacity-60"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -922,7 +1052,7 @@ export default function IdCardPage() {
         {activationNotice && (
           <div
             role="status"
-            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-950 text-[12.5px] font-semibold shadow-sm"
+            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-2xl sm:rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-950 text-[12.5px] font-semibold shadow-sm text-center"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{activationNotice}</span>
@@ -930,9 +1060,9 @@ export default function IdCardPage() {
               type="button"
               onClick={() => setActivationNotice(null)}
               aria-label="Dismiss activation confirmation"
-              className="p-0.5 rounded-full text-emerald-700 hover:bg-emerald-100"
+              className="w-9 h-9 min-w-[36px] min-h-[36px] rounded-full text-emerald-700 hover:bg-emerald-100 inline-flex items-center justify-center shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -941,14 +1071,14 @@ export default function IdCardPage() {
         {justUnlockedGate && !isMandatoryGateActive && (
           <div
             role="status"
-            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 px-4 py-2 rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-900 text-[12.5px] font-semibold shadow-sm"
+            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2.5 px-4 py-2 rounded-2xl sm:rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-900 text-[12.5px] font-semibold shadow-sm text-center"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{t('ID Card saved — portal unlocked.')}</span>
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="h-7 px-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold inline-flex items-center gap-1 transition"
+              className="min-h-[36px] px-3.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold inline-flex items-center gap-1 transition"
             >
               <span>{t('Continue')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -960,21 +1090,21 @@ export default function IdCardPage() {
         {renewSuccess && (
           <div
             role="status"
-            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-950 text-[12.5px] font-semibold shadow-sm"
+            className="pointer-events-auto inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-2xl sm:rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-950 text-[12.5px] font-semibold shadow-sm text-center"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
               {t('Renewed! Valid until')}{' '}
               <strong>{formatCardDateLabel(renewSuccess.newValidUntil)}</strong> ·{' '}
-              <span className="font-mono">{renewSuccess.receiptNo}</span>
+              <span className="font-mono break-all">{renewSuccess.receiptNo}</span>
             </span>
             <button
               type="button"
               onClick={() => setRenewSuccess(null)}
               aria-label="Dismiss renewal confirmation"
-              className="p-0.5 rounded-full text-emerald-700 hover:bg-emerald-100"
+              className="w-9 h-9 min-w-[36px] min-h-[36px] rounded-full text-emerald-700 hover:bg-emerald-100 inline-flex items-center justify-center shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -983,7 +1113,7 @@ export default function IdCardPage() {
         {(errorMessage || photoError) && (
           <p
             role="alert"
-            className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-50/95 border border-rose-200 text-rose-700 text-[12.5px] font-medium"
+            className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl sm:rounded-full bg-rose-50/95 border border-rose-200 text-rose-700 text-[12.5px] font-medium text-center"
           >
             <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
             <span>{errorMessage || photoError}</span>
@@ -992,14 +1122,18 @@ export default function IdCardPage() {
 
         {/* Subtle Muted Caption (non-blocking so dragging nearby reaches canvas) */}
         <p className="pointer-events-none text-[12.5px] font-medium text-slate-500/90 tracking-[0.01em] text-center select-none">
-          {t('Drag to tilt · Click card to flip')}
+          {isLanyardFallback
+            ? t('Tap card or Flip Card button to view reverse side')
+            : isCoarsePointer
+              ? t('Drag sideways to tilt · Tap card or Flip Card to view reverse')
+              : t('Drag to tilt · Click card to flip')}
         </p>
       </div>
 
       {/* LEFT & RIGHT TRANSLUCENT INFO PANELS
           - Desktop (lg+): z-10 overlay on far left and far right of max-w-7xl; lanyard at z-20 swings smoothly over them
           - Mobile/Tablet (< lg): stacked cleanly below the action bar */}
-      <div className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-2 pb-12 sm:pb-14 lg:pt-28 lg:pb-44 lg:pointer-events-none flex flex-col md:grid md:grid-cols-2 lg:flex lg:flex-row lg:items-start lg:justify-between gap-4 lg:gap-6">
+      <div className="print:hidden relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-2 pb-12 sm:pb-14 lg:pt-28 lg:pb-44 lg:pointer-events-none flex flex-col md:grid md:grid-cols-2 lg:flex lg:flex-row lg:items-start lg:justify-between gap-4 lg:gap-6">
         {/* LEFT PANEL — Live Status & Renewal Countdown (airy, read-only) */}
         <aside
           aria-label={t('Live Membership Status & Renewal Countdown')}
@@ -1157,7 +1291,7 @@ export default function IdCardPage() {
                 <li className="flex items-start gap-2.5">
                   <QrCode className="w-4 h-4 text-[#165DF5] shrink-0 mt-0.5" />
                   <span>
-                    {t('Present your saved PNG pass or live ID card screen at the Sports Complex Gate.')}
+                    {t('Present your saved PDF pass or live ID card screen at the Sports Complex Gate.')}
                   </span>
                 </li>
 
@@ -1172,9 +1306,12 @@ export default function IdCardPage() {
                   <Phone className="w-4 h-4 text-[#0F2557] shrink-0 mt-0.5" />
                   <span>
                     {t('Sports Complex Desk:')}{' '}
-                    <strong className="font-semibold text-[#0F172A] tabular-nums">
+                    <a
+                      href="tel:04972763333"
+                      className="font-semibold text-[#0F172A] hover:text-[#165DF5] underline tabular-nums"
+                    >
                       0497-2763333
-                    </strong>
+                    </a>
                     <span className="block text-[11.5px] text-[#64748B] mt-0.5">
                       {t('Mon – Sat · 09:30 AM – 05:00 PM IST')}
                     </span>
@@ -1186,213 +1323,257 @@ export default function IdCardPage() {
         </aside>
       </div>
 
-      {/* Inline "Renew Membership Online" Modal */}
-      {renewModalOpen && (() => {
-        const preview = activeMembership.renewal_fee_preview;
-        const isPoliceWaiver = Boolean(
-          preview?.is_police_waiver ?? activeMembership.is_police_waiver
-        );
-        const modalPlanLabel = preview?.plan_label ?? planTitle;
-        const currentValidUntil =
-          preview?.current_valid_until ??
-          activeMembership.valid_until ??
-          activeMembership.end_date;
-        const projectedValidUntil = preview?.projected_valid_until ?? null;
-        const durationMonths =
-          preview?.duration_months ??
-          (activeMembership.facility?.code === 'BADMINTON_COURT' ? 1 : 6);
-        const breakdown = preview?.pricing_breakdown ?? activeMembership.pricing_breakdown;
-        const totalPayable = Number(breakdown?.final_total_paid ?? 0);
-        const isFreeWaiver = isPoliceWaiver || totalPayable <= 0;
-        const isBadminton =
-          (preview?.facility_code ?? activeMembership.facility?.code) === 'BADMINTON_COURT';
-        const gstModeLabel = preview?.gst_mode === 'INCLUSIVE' ? 'Inclusive' : 'Exclusive';
+      {/* Screen-hidden, Print-only Dual-Face Official ID Card Sheet (Page 1 isolation) */}
+      {cardAssets && (
+        <div className="hidden print:block kcp-id-card-print-only w-full">
+          <MemberIdCardView
+            card={activeMembership}
+            fallbackFullName={user?.full_name}
+            fallbackPhotoUrl={resolvedPhotoDataUrl}
+            isGovtVerified={isVerifiedGovtUser(user)}
+            penNumber={user?.penNumber}
+            showBackFace
+            showDownloadButton={false}
+            preRenderedAssets={cardAssets}
+          />
+        </div>
+      )}
 
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="id-card-renewal-title"
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4"
-          >
+      {/* Portaled Inline "Renew Membership Online" Modal */}
+      {renewModalOpen &&
+        typeof document !== 'undefined' &&
+        (() => {
+          const preview = activeMembership.renewal_fee_preview;
+          const isPoliceWaiver = Boolean(
+            preview?.is_police_waiver ?? activeMembership.is_police_waiver
+          );
+          const modalPlanLabel = preview?.plan_label ?? planTitle;
+          const currentValidUntil =
+            preview?.current_valid_until ??
+            activeMembership.valid_until ??
+            activeMembership.end_date;
+          const projectedValidUntil = preview?.projected_valid_until ?? null;
+          const durationMonths =
+            preview?.duration_months ??
+            (activeMembership.facility?.code === 'BADMINTON_COURT' ? 1 : 6);
+          const breakdown = preview?.pricing_breakdown ?? activeMembership.pricing_breakdown;
+          const totalPayable = Number(breakdown?.final_total_paid ?? 0);
+          const isFreeWaiver = isPoliceWaiver || totalPayable <= 0;
+          const isBadminton =
+            (preview?.facility_code ?? activeMembership.facility?.code) === 'BADMINTON_COURT';
+          const isInclusiveGst =
+            (preview?.gst_mode ?? activeMembership.gst_mode) === 'INCLUSIVE';
+
+          return createPortal(
             <div
-              className="absolute inset-0 bg-slate-900/50 backdrop-blur-[5px]"
-              onClick={() => !renewSubmitting && setRenewModalOpen(false)}
-            />
-            <div className="relative z-10 w-full max-w-[500px] max-h-[92vh] overflow-y-auto rounded-[28px] bg-white border border-slate-200/90 p-6 sm:p-7 shadow-[0_24px_60px_-14px_rgba(15,23,42,0.32)] flex flex-col gap-5 text-[#0F172A]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${isExpired
-                        ? 'bg-red-50 border-red-200 text-[#dc2626]'
-                        : 'bg-amber-50 border-amber-200 text-[#d97706]'
-                      }`}
-                  >
-                    <RefreshCw className="w-5 h-5" />
-                  </span>
-                  <div>
-                    <h2
-                      id="id-card-renewal-title"
-                      className="font-display text-[20px] font-extrabold text-[#0F172A] leading-tight"
-                    >
-                      {t('Renew Membership Online')}
-                    </h2>
-                    <p className="text-[12.5px] text-[#64748B] mt-0.5">
-                      {modalPlanLabel} ·{' '}
-                      <span className="font-mono font-semibold text-[#334155]">
-                        {activeMembership.pass_code}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={renewSubmitting}
-                  onClick={() => setRenewModalOpen(false)}
-                  aria-label="Close renewal modal"
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-600 flex items-center justify-center transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="rounded-[20px] bg-slate-50/90 border border-slate-200/85 p-4 flex flex-col gap-3">
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                  <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
-                    <span className="block text-[11px] font-semibold text-[#64748B]">
-                      {isExpired
-                        ? t('Expired On')
-                        : t('Current Valid Until')}
-                    </span>
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="id-card-renewal-title"
+              className="print:hidden fixed inset-0 z-[100] flex items-center justify-center p-4"
+            >
+              <div
+                className="absolute inset-0 bg-slate-900/50 backdrop-blur-[5px]"
+                onClick={() => !renewSubmitting && !verifyingPayment && setRenewModalOpen(false)}
+              />
+              <div className="relative z-10 w-full max-w-[500px] max-h-[92dvh] overflow-y-auto overscroll-contain rounded-[28px] bg-white border border-slate-200/90 p-4 sm:p-7 shadow-[0_24px_60px_-14px_rgba(15,23,42,0.32)] flex flex-col gap-5 text-[#0F172A]">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <span
-                      className={`font-display text-[14.5px] font-bold mt-0.5 block ${isExpired ? 'text-[#dc2626]' : 'text-[#0F172A]'
+                      className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${isExpired
+                          ? 'bg-red-50 border-red-200 text-[#dc2626]'
+                          : 'bg-amber-50 border-amber-200 text-[#d97706]'
                         }`}
                     >
-                      {formatCardDateLabel(currentValidUntil)}
+                      <RefreshCw className="w-5 h-5" />
                     </span>
+                    <div className="min-w-0">
+                      <h2
+                        id="id-card-renewal-title"
+                        className="font-display text-[19px] sm:text-[20px] font-extrabold text-[#0F172A] leading-tight"
+                      >
+                        {t('Renew Membership Online')}
+                      </h2>
+                      <p className="text-[12.5px] text-[#64748B] mt-0.5 break-words">
+                        {modalPlanLabel} ·{' '}
+                        <span className="font-mono font-semibold text-[#334155] break-all">
+                          {activeMembership.pass_code}
+                        </span>
+                      </p>
+                    </div>
                   </div>
-
-                  <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0" />
-
-                  <div className="rounded-xl bg-emerald-50/85 border border-emerald-200 px-3 py-2.5">
-                    <span className="block text-[11px] font-semibold text-emerald-800">
-                      {t(`New Valid Until (+${durationMonths} ${durationMonths === 1 ? 'mo' : 'mos'})`)}
-                    </span>
-                    <span className="font-display text-[14.5px] font-extrabold text-emerald-900 mt-0.5 block">
-                      {projectedValidUntil
-                        ? formatCardDateLabel(projectedValidUntil)
-                        : 'Extended immediately'}
-                    </span>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={renewSubmitting || verifyingPayment}
+                    onClick={() => setRenewModalOpen(false)}
+                    aria-label="Close renewal modal"
+                    className="w-11 h-11 sm:w-9 sm:h-9 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 rounded-full bg-slate-100 hover:bg-slate-200/80 text-slate-600 flex items-center justify-center transition shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
 
-                {!isExpired && (
-                  <p className="text-[12px] text-emerald-800 bg-emerald-50/75 border border-emerald-200/80 rounded-xl px-3 py-2 flex items-center gap-2 font-medium">
-                    <CalendarDays className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                {isActiveFacilityUnavailable && (
+                  <div
+                    role="status"
+                    className={`rounded-xl px-4 py-3 border flex items-start gap-2.5 text-[12.5px] font-medium ${
+                      activeFacilityOperationalStatus === 'MAINTENANCE'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {activeFacilityOperationalStatus === 'MAINTENANCE' ? (
+                      <Wrench className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    )}
                     <span>
-                      {t('Early renewal extends from your current expiry date and flips your 3D ID Card back to ACTIVE immediately.')}
+                      {activeFacilityOperationalStatus === 'MAINTENANCE'
+                        ? t('This facility is currently under maintenance. Online membership renewals are temporarily paused by Sports Complex Administration.')
+                        : t('This facility is currently closed. Online membership renewals are temporarily paused by Sports Complex Administration.')}
                     </span>
-                  </p>
+                  </div>
                 )}
-              </div>
 
-              {breakdown && (
-                <div className="rounded-[20px] bg-white border border-slate-200/90 p-4 flex flex-col gap-2 text-[13px] tabular-nums">
-                  <div className="flex items-center justify-between text-[#475569]">
-                    <span>{t('Standard Plan Fee')}</span>
-                    <span className="font-semibold text-[#0F172A]">
-                      {formatInrAmount(breakdown.base_fee)}
-                    </span>
-                  </div>
-                  {Number(breakdown.concession_discount) > 0 && (
-                    <div className="flex items-center justify-between text-emerald-700">
-                      <span>
-                        {isPoliceWaiver
-                          ? t('Police Fee Waiver')
-                          : t(`Govt Concession (${breakdown.concession_percent}%)`)}
+                <div className="rounded-[20px] bg-slate-50/90 border border-slate-200/85 p-4 flex flex-col gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-2">
+                    <div className="rounded-xl bg-white border border-slate-200/80 px-3 py-2.5">
+                      <span className="block text-[11px] font-semibold text-[#64748B]">
+                        {isExpired
+                          ? t('Expired On')
+                          : t('Current Valid Until')}
                       </span>
-                      <span className="font-semibold">
-                        −{formatInrAmount(breakdown.concession_discount)}
+                      <span
+                        className={`font-display text-[14.5px] font-bold mt-0.5 block ${isExpired ? 'text-[#dc2626]' : 'text-[#0F172A]'
+                          }`}
+                      >
+                        {formatCardDateLabel(currentValidUntil)}
                       </span>
                     </div>
-                  )}
-                  <div className="flex items-center justify-between text-[#475569]">
-                    <span>{t('Taxable Subtotal')}</span>
-                    <span className="font-semibold text-[#0F172A]">
-                      {formatInrAmount(breakdown.taxable_subtotal)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[#475569]">
-                    <span>
-                      GST ({breakdown.gst_rate}% {gstModeLabel})
-                    </span>
-                    <span className="font-semibold text-[#0F172A]">
-                      +{formatInrAmount(breakdown.gst_amount)}
-                    </span>
-                  </div>
-                  {isBadminton && (
-                    <div className="flex items-center justify-between text-emerald-700">
-                      <span>{t('Admission Fee (Waived)')}</span>
-                      <span className="font-semibold">₹0.00</span>
+
+                    <ArrowRight className="w-4 h-4 text-[#165DF5] shrink-0 mx-auto rotate-90 sm:rotate-0" />
+
+                    <div className="rounded-xl bg-emerald-50/85 border border-emerald-200 px-3 py-2.5">
+                      <span className="block text-[11px] font-semibold text-emerald-800">
+                        {t(`New Valid Until (+${durationMonths} ${durationMonths === 1 ? 'mo' : 'mos'})`)}
+                      </span>
+                      <span className="font-display text-[14.5px] font-extrabold text-emerald-900 mt-0.5 block">
+                        {projectedValidUntil
+                          ? formatCardDateLabel(projectedValidUntil)
+                          : 'Extended immediately'}
+                      </span>
                     </div>
-                  )}
-                  <div className="flex items-center justify-between pt-2.5 mt-1 border-t border-slate-200/90 text-[15px] font-extrabold text-[#0F172A]">
-                    <span>{t('Total Payable')}</span>
-                    <span className="text-[#165DF5]">
-                      {isFreeWaiver
-                        ? t('₹0.00 (Police Waiver)')
-                        : formatInrAmount(breakdown.final_total_paid)}
-                    </span>
                   </div>
-                </div>
-              )}
 
-              {renewError && (
-                <div
-                  role="alert"
-                  className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[12.5px] font-medium text-rose-800 flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{renewError}</span>
-                </div>
-              )}
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  disabled={renewSubmitting}
-                  onClick={() => setRenewModalOpen(false)}
-                  className="btn-glass !h-11 px-5 text-[13.5px] font-semibold"
-                >
-                  {t('Cancel')}
-                </button>
-                <button
-                  type="button"
-                  disabled={renewSubmitting || verifyingPayment}
-                  onClick={handleConfirmOnlineRenewal}
-                  className="btn-primary !h-11 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  {renewSubmitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{t('Renewing...')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <CreditCard className="w-4 h-4" />
+                  {!isExpired && (
+                    <p className="text-[12px] text-emerald-800 bg-emerald-50/75 border border-emerald-200/80 rounded-xl px-3 py-2 flex items-center gap-2 font-medium">
+                      <CalendarDays className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>
+                        {t('Early renewal extends from your current expiry date and flips your 3D ID Card back to ACTIVE immediately.')}
+                      </span>
+                    </p>
+                  )}
+                </div>
+
+                {breakdown && (
+                  <div className="rounded-[20px] bg-white border border-slate-200/90 p-4 flex flex-col gap-2 text-[13px] tabular-nums">
+                    <div className="flex items-center justify-between gap-3 text-[#475569]">
+                      <span>{t('Standard Plan Fee')}</span>
+                      <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
+                        {formatInrAmount(breakdown.base_fee)}
+                      </span>
+                    </div>
+                    {Number(breakdown.concession_discount) > 0 && (
+                      <div className="flex items-center justify-between gap-3 text-emerald-700">
+                        <span>
+                          {isPoliceWaiver
+                            ? t('Police Fee Waiver')
+                            : t(`Govt Concession (${breakdown.concession_percent}%)`)}
+                        </span>
+                        <span className="font-semibold shrink-0 whitespace-nowrap">
+                          −{formatInrAmount(breakdown.concession_discount)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-3 text-[#475569]">
+                      <span>{t('Taxable Subtotal')}</span>
+                      <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
+                        {formatInrAmount(breakdown.taxable_subtotal)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 text-[#475569]">
+                      <span>
+                        {isInclusiveGst
+                          ? `Includes ${breakdown.gst_rate}% GST (${formatInrAmount(breakdown.gst_amount)})`
+                          : `GST (${breakdown.gst_rate}% Exclusive)`}
+                      </span>
+                      <span className="font-semibold text-[#0F172A] shrink-0 whitespace-nowrap">
+                        {isInclusiveGst ? t('Included') : `+${formatInrAmount(breakdown.gst_amount)}`}
+                      </span>
+                    </div>
+                    {isBadminton && (
+                      <div className="flex items-center justify-between gap-3 text-emerald-700">
+                        <span>{t('Admission Fee (Waived)')}</span>
+                        <span className="font-semibold shrink-0 whitespace-nowrap">₹0.00</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 mt-1 border-t border-slate-200/90 text-[15px] font-extrabold text-[#0F172A]">
+                      <span>{t('Total Payable')}</span>
+                      <span className="text-[#165DF5] shrink-0 whitespace-nowrap text-right">
                         {isFreeWaiver
-                          ? t('Confirm Free Renewal')
-                          : t(`Confirm & Pay Online (${formatInrAmount(totalPayable)})`)}
+                          ? t('₹0.00 (Police Waiver)')
+                          : formatInrAmount(breakdown.final_total_paid)}
                       </span>
-                    </>
-                  )}
-                </button>
+                    </div>
+                  </div>
+                )}
+
+                {renewError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[12.5px] font-medium text-rose-800 flex items-start gap-2"
+                  >
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{renewError}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    disabled={renewSubmitting || verifyingPayment}
+                    onClick={() => setRenewModalOpen(false)}
+                    className="btn-glass min-h-[44px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold"
+                  >
+                    {t('Cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={renewSubmitting || verifyingPayment || isActiveFacilityUnavailable}
+                    onClick={handleConfirmOnlineRenewal}
+                    className="btn-primary min-h-[48px] !h-auto py-2.5 px-5 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 text-center disabled:opacity-60"
+                  >
+                    {renewSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{t('Renewing...')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <CreditCard className="w-4 h-4" />
+                        <span>
+                          {isFreeWaiver
+                            ? t('Confirm Free Renewal')
+                            : t(`Confirm & Pay Online (${formatInrAmount(totalPayable)})`)}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        );
-      })()}
+            </div>,
+            document.body
+          );
+        })()}
       <RazorpayVerifyingOverlay open={verifyingPayment} />
     </div>
   );

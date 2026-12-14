@@ -130,7 +130,8 @@ export async function authenticate(
 
 /**
  * Middleware: Optionally authenticates the incoming request if a session cookie or Bearer token
- * is present. If no token is provided, continues as an unauthenticated public viewer.
+ * is present. If no token is provided or the session is expired, invalid, revoked, or suspended/banned,
+ * clears any invalid session cookie and continues as an unauthenticated public viewer.
  */
 export async function optionalAuthenticate(
   req: Request,
@@ -141,7 +142,78 @@ export async function optionalAuthenticate(
   if (!token) {
     return next();
   }
-  return authenticate(req, res, next);
+
+  const hasSessionCookie = Boolean(req.cookies?.[env.SESSION_COOKIE_NAME]);
+
+  try {
+    let payload;
+    try {
+      payload = verifySessionToken(token);
+    } catch {
+      if (hasSessionCookie) {
+        clearSessionCookie(res);
+      }
+      req.user = undefined;
+      return next();
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: {
+        id: true,
+        username: true,
+        full_name: true,
+        email: true,
+        role: true,
+        account_status: true,
+        govtVerificationStatus: true,
+        ban_reason: true,
+        profile_photo_url: true,
+        token_version: true,
+        must_change_password: true,
+      },
+    });
+
+    if (!user) {
+      if (hasSessionCookie) {
+        clearSessionCookie(res);
+      }
+      req.user = undefined;
+      return next();
+    }
+
+    const liveTokenVersion = Number(user.token_version ?? 0);
+    const jwtTokenVersion = Number(payload.token_version ?? 0);
+    if (
+      jwtTokenVersion !== liveTokenVersion ||
+      user.account_status === AccountStatus.BANNED ||
+      user.account_status === AccountStatus.SUSPENDED
+    ) {
+      if (hasSessionCookie) {
+        clearSessionCookie(res);
+      }
+      req.user = undefined;
+      return next();
+    }
+
+    req.user = {
+      id: user.id,
+      username: user.username,
+      full_name: user.full_name,
+      email: user.email,
+      role: user.role,
+      account_status: user.account_status,
+      govtVerificationStatus: user.govtVerificationStatus ?? GovtVerificationStatus.NONE,
+      profile_photo_url: user.profile_photo_url,
+      token_version: liveTokenVersion,
+      must_change_password: Boolean(user.must_change_password),
+    };
+
+    next();
+  } catch {
+    req.user = undefined;
+    next();
+  }
 }
 
 /**

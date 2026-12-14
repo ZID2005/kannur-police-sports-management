@@ -26,9 +26,9 @@ export function ActivitySummaryCard({
   return (
     <div
       style={{ animationDelay: `${animationDelayMs}ms` }}
-      className="animate-fade-rise col-span-2 md:col-span-1 md:col-start-3 md:row-start-2 liquid-glass rounded-[28px] md:rounded-[32px] p-5 md:p-6 flex flex-col justify-between border border-white/90 shadow-[0_16px_38px_-16px_rgba(31,111,255,0.12)]"
+      className="animate-fade-rise col-span-1 sm:col-span-2 lg:col-span-1 lg:col-start-3 lg:row-start-2 liquid-glass rounded-[28px] md:rounded-[32px] p-5 md:p-6 flex flex-col justify-between border border-white/90 shadow-[0_16px_38px_-16px_rgba(31,111,255,0.12)]"
     >
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#0053CD]">
             <CalendarCheck2 className="w-3.5 h-3.5" />
@@ -52,16 +52,16 @@ export function ActivitySummaryCard({
         {summary.stats.map((stat) => (
           <div
             key={stat.id}
-            className="rounded-[18px] bg-white/75 border border-white/90 px-3 py-3.5 flex flex-col justify-between shadow-[0_4px_14px_-6px_rgba(15,23,42,0.06)]"
+            className="min-w-0 rounded-[18px] bg-white/75 border border-white/90 px-2 sm:px-3 py-3 flex flex-col justify-start gap-1.5 shadow-[0_4px_14px_-6px_rgba(15,23,42,0.06)]"
           >
             <p
               className={`font-display text-[28px] md:text-[32px] font-bold text-[#111418] leading-none tracking-[-0.03em] tabular-nums ${
-                loading ? 'animate-pulse text-slate-400' : ''
+                loading ? 'animate-pulse motion-reduce:animate-none text-slate-400' : ''
               }`}
             >
               {loading ? '—' : stat.value}
             </p>
-            <p className="text-[11.5px] md:text-[12px] font-medium text-[#6B7280] mt-2 leading-tight">
+            <p className="text-[11.5px] md:text-[12px] font-medium text-[#6B7280] leading-tight">
               {translateStatLabel(stat.id, stat.label)}
             </p>
           </div>

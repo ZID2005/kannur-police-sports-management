@@ -16,12 +16,15 @@ export class MembershipsController {
     try {
       const payload = req.body as ApplyMembershipInput;
       const result = await MembershipsService.applyForMembership(req.user!, payload);
+      const requiresAdminVerification = Boolean((result as any).requires_admin_verification);
 
       res.status(201).json({
         success: true,
-        message: payload.instant_checkout
-          ? 'Synthetic Track membership onboarding submitted and unlocked for instant activation.'
-          : 'Synthetic Track membership application submitted. Payment remains locked until officer verification.',
+        message: requiresAdminVerification
+          ? 'Police fee waiver application submitted for admin verification. Your pass remains pending approval (no Gate QR or ID card access) until Sports Administration verifies and approves eligibility.'
+          : payload.instant_checkout
+            ? 'Synthetic Track membership onboarding submitted and unlocked for instant activation.'
+            : 'Synthetic Track membership application submitted. Payment remains locked until officer verification.',
         data: result,
       });
     } catch (error) {

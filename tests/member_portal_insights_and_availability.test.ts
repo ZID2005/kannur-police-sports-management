@@ -8,6 +8,10 @@ import {
   computeTrackMembershipProgress,
 } from '../frontend/src/utils/memberActivity';
 import {
+  isTrackPassEffectivelyActive,
+  isVerifiedGovtUser,
+} from '../frontend/src/utils/userAccess';
+import {
   buildBookingIcsContent,
   buildCalendarFilename,
   DEFAULT_SPORTS_COMPLEX_LOCATION,
@@ -755,6 +759,81 @@ describe('Member Activity Aggregation & Track Membership Progress Helpers', () =
     expect(summary.hoursBooked).toBe(1.5);
     expect(summary.comingUpCount).toBe(1);
     expect(summary.upcomingConfirmedBookings[0].id).toBe('dec-01');
+  });
+
+  it('keeps today’s 23:00–00:00 midnight Police Turf booking in Upcoming Active until past midnight IST', () => {
+    const midnightTurfBooking = makeMockBooking({
+      id: 'turf-midnight',
+      booking_code: 'KCP-SLT-2026-8801',
+      status: 'CONFIRMED',
+      booking_date_formatted: '2026-11-22',
+      start_time_formatted: '23:00',
+      end_time_formatted: '00:00',
+      facility: {
+        id: 'fac-turf',
+        code: 'POLICE_TURF',
+        name: 'Kannur Police Floodlit Artificial Football Turf (7s / Dual 5s)',
+      },
+    });
+
+    // At 15:00 IST on 22 Nov 2026 -> 23:00–00:00 tonight must be Upcoming Active, not Completed
+    const afternoonResult = computeMemberActivityInsights({
+      bookings: [midnightTurfBooking],
+      memberships: [],
+      userRole: 'PUBLIC',
+      referenceDate: new Date('2026-11-22T15:00:00+05:30'),
+    });
+    expect(afternoonResult.upcomingActiveBookings).toBe(1);
+    expect(afternoonResult.completedSessions).toBe(0);
+
+    // At 23:30 IST (mid-session) on 22 Nov 2026 -> still Upcoming Active
+    const midSessionResult = computeMemberActivityInsights({
+      bookings: [midnightTurfBooking],
+      memberships: [],
+      userRole: 'PUBLIC',
+      referenceDate: new Date('2026-11-22T23:30:00+05:30'),
+    });
+    expect(midSessionResult.upcomingActiveBookings).toBe(1);
+    expect(midSessionResult.completedSessions).toBe(0);
+
+    // After midnight at 00:05 IST on 23 Nov 2026 -> transitions to Completed Sessions
+    const postMidnightResult = computeMemberActivityInsights({
+      bookings: [midnightTurfBooking],
+      memberships: [],
+      userRole: 'PUBLIC',
+      referenceDate: new Date('2026-11-23T00:05:00+05:30'),
+    });
+    expect(postMidnightResult.upcomingActiveBookings).toBe(0);
+    expect(postMidnightResult.completedSessions).toBe(1);
+  });
+
+  it('validates isVerifiedGovtUser and isTrackPassEffectivelyActive access helpers strictly', () => {
+    expect(isVerifiedGovtUser({ role: 'GOVT_PERSONNEL', govtVerificationStatus: 'APPROVED' })).toBe(true);
+    expect(isVerifiedGovtUser({ role: 'GOVT_PERSONNEL', govtVerificationStatus: 'PENDING' })).toBe(false);
+    expect(isVerifiedGovtUser({ role: 'GOVT_PERSONNEL', govtVerificationStatus: 'DECLINED' })).toBe(false);
+    expect(isVerifiedGovtUser({ role: 'STAFF_ADMIN', govtVerificationStatus: 'APPROVED' })).toBe(false);
+    expect(isVerifiedGovtUser({ role: 'PUBLIC' })).toBe(false);
+
+    const baseMembership: ApiMembership = {
+      id: 'm-check',
+      pass_code: 'KCP-TRK-2026-1',
+      user_id: 'u-1',
+      facility_id: 'fac-track',
+      duration_months: 6,
+      session_window: 'MORNING',
+      start_date: '2026-06-01T00:00:00.000Z',
+      end_date: '2026-12-01T00:00:00.000Z',
+      status: 'ACTIVE',
+      renewal_status: 'ACTIVE',
+      govt_service_proof_url: null,
+      reviewed_by_officer_id: null,
+      officer_remarks: null,
+      created_at: '2026-06-01T00:00:00.000Z',
+      updated_at: '2026-06-01T00:00:00.000Z',
+    };
+    expect(isTrackPassEffectivelyActive(baseMembership)).toBe(true);
+    expect(isTrackPassEffectivelyActive({ ...baseMembership, renewal_status: 'RENEWAL_NEEDED' })).toBe(false);
+    expect(isTrackPassEffectivelyActive({ ...baseMembership, status: 'EXPIRED' })).toBe(false);
   });
 });
 

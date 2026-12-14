@@ -6,6 +6,7 @@ import rateLimit, {
 } from 'express-rate-limit';
 import { RateLimitTier, resolveRateLimits } from '../config/env';
 
+const ONE_MINUTE_MS = 60 * 1000;
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 const SAFE_READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -98,7 +99,8 @@ export function resolveBookingRateLimitKey(req: Request): string {
 
 function createJsonRateLimiter(config: {
   windowMs: number;
-  tier: RateLimitTier;
+  tier?: RateLimitTier;
+  limit?: () => number;
   keyGenerator: (req: Request) => string;
   message: string | ((req: Request) => string);
   skipPaths?: string[];
@@ -106,7 +108,7 @@ function createJsonRateLimiter(config: {
 }): RateLimitRequestHandler {
   return rateLimit({
     windowMs: config.windowMs,
-    limit: () => resolveRateLimits(process.env)[config.tier],
+    limit: config.limit ?? (() => resolveRateLimits(process.env)[config.tier ?? 'api']),
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: config.keyGenerator,
@@ -192,7 +194,7 @@ export const bookingCheckoutLimiter = createJsonRateLimiter({
 /**
  * General API rate limiter applied across `/api/*` (excluding `/api/health` probes).
  * Covers all read-only `GET` browsing (facilities, slots, availability summaries, receipts, etc.).
- * Default: 300 req / 15 min per IP in production (1000 in local development).
+ * Default: 600 req / 15 min per IP in production (2000 in local development).
  */
 export const generalApiLimiter = createJsonRateLimiter({
   windowMs: FIFTEEN_MINUTES_MS,
@@ -201,6 +203,19 @@ export const generalApiLimiter = createJsonRateLimiter({
   skipPaths: ['/health'],
   message:
     'API request rate limit exceeded for this IP address. Please slow down and try again shortly.',
+});
+
+/**
+ * Gate pass & QR verification burst protection (`GET /api/admin/verify-pass`).
+ * Enforces a tighter ceiling on read-only gate checks without throttling legitimate desk scanners.
+ * Default: 120 req / 15 min per officer (`user:${id}`) in production (300 in local development).
+ */
+export const gateVerifyLimiter = createJsonRateLimiter({
+  windowMs: FIFTEEN_MINUTES_MS,
+  limit: () => ((process.env.NODE_ENV ?? 'development').trim() === 'development' ? 300 : 120),
+  keyGenerator: resolveBookingRateLimitKey,
+  message:
+    'Too many gate pass verification requests in a short period. Please wait a moment and try again.',
 });
 
 /**
@@ -214,4 +229,30 @@ export const adminActionLimiter = createJsonRateLimiter({
   mutatingOnly: true,
   message:
     'Too many administrative verification actions in a short period. Please wait a few minutes and try again.',
+});
+
+/**
+ * Authenticated password change brute-force protection (`POST /api/auth/change-password`).
+ * Keyed per authenticated user (`user:${req.user.id}`) with IP fallback.
+ * Default: 10 req / 15 min in production (50 in local development).
+ */
+export const changePasswordLimiter = createJsonRateLimiter({
+  windowMs: FIFTEEN_MINUTES_MS,
+  tier: 'auth',
+  keyGenerator: resolveBookingRateLimitKey,
+  mutatingOnly: true,
+  message:
+    'Too many password change attempts for this account. Please wait 15 minutes before trying again.',
+});
+
+/**
+ * Generous IP-level flood protection for Razorpay raw webhook ingestion
+ * (`POST /api/payments/razorpay/webhook`) without throttling legitimate Razorpay retries.
+ */
+export const webhookLimiter = createJsonRateLimiter({
+  windowMs: ONE_MINUTE_MS,
+  limit: () => 300,
+  keyGenerator: resolveIpRateLimitKey,
+  message:
+    'Too many webhook requests from this IP address. Please slow down and retry shortly.',
 });
